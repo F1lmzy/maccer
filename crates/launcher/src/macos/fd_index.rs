@@ -643,12 +643,17 @@ mod tests {
             .unwrap();
         assert_eq!(found.len(), 1000);
         assert_eq!(found[0], target);
-        assert_eq!(
-            index
-                .search("resume", None, &CancellationToken::default(), 10)
-                .unwrap(),
-            vec![target]
-        );
+        // fd matches full paths, so the randomly named temp root can also
+        // satisfy the subsequence. The literal accent-folded match must lead,
+        // and no other result may match "resume" through its own file name.
+        let literal = index
+            .search("resume", None, &CancellationToken::default(), 10)
+            .unwrap();
+        assert_eq!(literal.first(), Some(&target));
+        assert!(literal.iter().skip(1).all(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            !subsequence("resume", &normalized(&name))
+        }));
     }
     #[test]
     fn invalid_ignored_regex_is_rejected() {
