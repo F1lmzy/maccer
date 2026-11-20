@@ -64,6 +64,7 @@ pub struct SearchCoordinator {
     generation: AtomicU64,
     active: std::sync::Mutex<Option<CancellationToken>>,
     pool: std::sync::Mutex<Option<Arc<ProviderPool>>>,
+    fan_in: std::sync::Mutex<Option<Arc<ProviderPool>>>,
 }
 
 impl SearchCoordinator {
@@ -75,18 +76,30 @@ impl SearchCoordinator {
             generation: AtomicU64::new(0),
             active: std::sync::Mutex::new(None),
             pool: std::sync::Mutex::new(None),
+            fan_in: std::sync::Mutex::new(None),
         }
     }
     /// Worker threads reused across searches; provider jobs are short and
     /// token-checked, so parked workers beat a fresh thread per keystroke.
     /// Dispatch never blocks on a saturated pool: a full queue falls back
     /// to a dedicated thread, preserving spawn-per-provider liveness.
-    fn provider_pool(&self) -> Arc<ProviderPool> {
-        self.pool
-            .lock()
+    fn pool_or_init(
+        &self,
+        slot: &std::sync::Mutex<Option<Arc<ProviderPool>>>,
+        workers: usize,
+    ) -> Arc<ProviderPool> {
+        slot.lock()
             .unwrap_or_else(|error| error.into_inner())
-            .get_or_insert_with(|| Arc::new(ProviderPool::spawn_pool()))
+            .get_or_insert_with(|| Arc::new(ProviderPool::spawn_pool(workers)))
             .clone()
+    }
+    fn provider_pool(&self) -> Arc<ProviderPool> {
+        self.pool_or_init(&self.pool, provider_worker_count())
+    }
+    /// The fan-in runs on its own small executor so concurrent searches
+    /// never serialize and provider dispatch never waits on fan-in jobs.
+    fn fan_in_pool(&self) -> Arc<ProviderPool> {
+        self.pool_or_init(&self.fan_in, 2)
     }
     pub fn start(&self, raw: String) -> SearchSession {
         let parsed = self.registry.parse(&raw);
@@ -198,7 +211,8 @@ impl SearchCoordinator {
             text: parsed.search_text,
         };
         let pool = self.provider_pool();
-        std::thread::spawn(move || {
+        let fan_in = self.fan_in_pool();
+        fan_in.dispatch(Box::new(move || {
             let (updates_tx, updates_rx) = async_channel::unbounded();
             let total = providers.len();
             for registered in providers {
@@ -291,7 +305,7 @@ impl SearchCoordinator {
                     Err(async_channel::RecvError) => break,
                 }
             }
-        });
+        }));
         SearchSession {
             generation,
             receiver: UpdateReceiver {
@@ -310,12 +324,15 @@ struct ProviderPool {
     _workers: Vec<std::thread::JoinHandle<()>>,
 }
 
+fn provider_worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(2, 8)
+}
+
 impl ProviderPool {
-    fn spawn_pool() -> Self {
+    fn spawn_pool(worker_count: usize) -> Self {
         let (jobs, queue) = async_channel::bounded::<ProviderJob>(64);
-        let worker_count = std::thread::available_parallelism()
-            .map_or(4, std::num::NonZeroUsize::get)
-            .clamp(2, 8);
         let mut workers = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
             let queue = queue.clone();

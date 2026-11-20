@@ -57,17 +57,23 @@ impl HistoryStore {
             .connection
             .lock()
             .map_err(|_| anyhow::anyhow!("history lock poisoned"))?;
+        // Dedup on borrowed keys: the query binds by reference and the
+        // result map owns its own strings, so no clone is needed here.
         let mut unique = std::collections::HashSet::new();
-        let keys: Vec<_> = items
+        let keys: Vec<(&str, &str)> = items
             .iter()
             .filter_map(|item| {
-                let key = (item.provider.0.clone(), item.id.0.clone());
-                unique.insert(key.clone()).then_some(key)
+                unique
+                    .insert((item.provider.0.as_str(), item.id.0.as_str()))
+                    .then(|| (item.provider.0.as_str(), item.id.0.as_str()))
             })
             .collect();
         let mut result = HashMap::new();
         // Large file indexes can exceed SQLite's parameter limit. Each identity
-        // appears in exactly one chunk, so aggregation remains exact.
+        // appears in exactly one chunk, so aggregation remains exact. The SQL
+        // is sized to the chunk and cached: a given pool grows by whole
+        // provider batches, so only a handful of distinct shapes exist and
+        // the same statement is reused keystroke after keystroke.
         for keys in keys.chunks(400) {
             let pairs = vec!["(?, ?)"; keys.len()].join(", ");
             let sql = format!(
@@ -75,8 +81,8 @@ impl HistoryStore {
             );
             let params = keys
                 .iter()
-                .flat_map(|(provider, item)| [provider.as_str(), item.as_str()]);
-            let mut statement = connection.prepare(&sql)?;
+                .flat_map(|(provider, item)| [*provider, *item]);
+            let mut statement = connection.prepare_cached(&sql)?;
             let rows = statement.query_map(rusqlite::params_from_iter(params), |row| {
                 Ok((
                     (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
