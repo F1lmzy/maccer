@@ -5585,10 +5585,10 @@ mod tests {
                 })
                 .unwrap()
         });
-        poll_service_until(cx, &window, "confirmed activation", |_| {
+        poll_service_until(cx, &window, "confirmed activation", |launcher| {
             activations.load(std::sync::atomic::Ordering::SeqCst) == 1
+                && launcher.error.as_deref() == Some("applied")
         });
-        cx.run_until_parked();
         assert_eq!(activations.load(std::sync::atomic::Ordering::SeqCst), 1);
         cx.read(|cx| {
             assert_eq!(window.read(cx).unwrap().error.as_deref(), Some("applied"));
@@ -6008,35 +6008,47 @@ mod tests {
             !launcher.state.searching && launcher.state.items.len() == 1
         });
         // A strip has no list to hang a status line on, so a failed command still
-        // gets its own line and the window grows to fit it.
-        cx.update(|cx| {
-            window
-                .update(cx, |launcher, window, _| {
-                    launcher.error = Some("The theme helper failed or did not finish.".into());
-                    launcher.resize_window(window);
-                })
-                .unwrap()
-        });
-        let bounds = cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
-        let mut visual = VisualTestContext::from_window(*window, cx);
-        visual.simulate_resize(bounds.size);
-        visual.draw(
-            point(px(0.), px(0.)),
-            size(
-                AvailableSpace::Definite(bounds.size.width),
-                AvailableSpace::Definite(bounds.size.height),
-            ),
-            |_, _| view.clone().into_any_element(),
-        );
-        visual
-            .debug_bounds("launcher-error")
-            .expect("the failure is painted above the strip");
-        cx.read(|cx| {
-            assert_eq!(
-                window.read(cx).unwrap().strip_geometry().window_height() + 24.,
-                f32::from(bounds.size.height)
+        // gets its own line and the window grows to fit it. Traffic still in
+        // flight for the scope transition can rewrite the status line after it
+        // is staged; every event is consumed once, so restage and redraw until
+        // a frame actually paints the failure.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            pump_service(cx, &window);
+            cx.update(|cx| {
+                window
+                    .update(cx, |launcher, window, _| {
+                        launcher.error = Some("The theme helper failed or did not finish.".into());
+                        launcher.resize_window(window);
+                    })
+                    .unwrap()
+            });
+            let bounds =
+                cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
+            let mut visual = VisualTestContext::from_window(*window, cx);
+            visual.simulate_resize(bounds.size);
+            visual.draw(
+                point(px(0.), px(0.)),
+                size(
+                    AvailableSpace::Definite(bounds.size.width),
+                    AvailableSpace::Definite(bounds.size.height),
+                ),
+                |_, _| view.clone().into_any_element(),
             );
-        });
+            if visual.debug_bounds("launcher-error").is_some() {
+                cx.read(|cx| {
+                    assert_eq!(
+                        window.read(cx).unwrap().strip_geometry().window_height() + 24.,
+                        f32::from(bounds.size.height)
+                    );
+                });
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the failure is never painted above the strip"
+            );
+        }
     }
 
     #[gpui::test]

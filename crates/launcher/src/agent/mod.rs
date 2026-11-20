@@ -1934,7 +1934,12 @@ mod tests {
             std::ffi::CString::new(r#"{"op":"search","request":41,"query":"safari"}"#).unwrap();
         assert!(unsafe { maccer_agent_send(agent, query.as_ptr()) }.is_null());
         poll_until(agent, |event| event["type"] == "ready");
-        let results = poll_until(agent, |event| event["type"] == "results");
+        // Wait for a populated update: earlier incremental batches can
+        // legitimately be empty while the application provider runs.
+        let results = poll_until(agent, |event| {
+            event["type"] == "results"
+                && event["items"].as_array().is_some_and(|items| !items.is_empty())
+        });
         assert_eq!(results["request"], 41);
         assert_eq!(results["items"][0]["title"], "Safari");
         let activation = std::ffi::CString::new(
@@ -1957,7 +1962,9 @@ mod tests {
             std::ffi::CString::new(r#"{"op":"search","request":1,"query":"safari"}"#).unwrap();
         assert!(unsafe { maccer_agent_send(agent, search.as_ptr()) }.is_null());
         let result = poll_until(agent, |event| {
-            event["type"] == "results" && event["request"] == 1
+            event["type"] == "results"
+                && event["request"] == 1
+                && event["items"].as_array().is_some_and(|items| !items.is_empty())
         });
         assert_eq!(result["items"][0]["id"], "safari");
 
@@ -1993,7 +2000,10 @@ mod tests {
         let search =
             std::ffi::CString::new(r#"{"op":"search","request":1,"query":"!fixture"}"#).unwrap();
         assert!(unsafe { maccer_agent_send(agent, search.as_ptr()) }.is_null());
-        let results = poll_until(agent, |event| event["type"] == "results");
+        let results = poll_until(agent, |event| {
+            event["type"] == "results"
+                && event["items"].as_array().is_some_and(|items| !items.is_empty())
+        });
         let fixture = results["items"]
             .as_array()
             .unwrap()
