@@ -544,10 +544,14 @@ mod tests {
         let renamed = docs.join("new.txt");
         std::fs::rename(&file, &renamed).unwrap();
         index.refresh(&token).unwrap();
-        assert_eq!(
-            index.search("new", None, &token, 100).unwrap(),
-            vec![renamed.clone()]
-        );
+        // fd matches full paths, so a randomly named temp root can make an
+        // ancestor directory fuzzy-match "new" too. Pin the renamed file
+        // as the top result and require every other result to be its ancestor.
+        let new_results = index.search("new", None, &token, 100).unwrap();
+        assert_eq!(new_results.first(), Some(&renamed));
+        assert!(new_results
+            .iter()
+            .all(|path| *path == renamed || renamed.starts_with(path)));
         std::fs::remove_file(renamed).unwrap();
         index.refresh(&token).unwrap();
         assert!(index.search("", None, &token, 100).unwrap().is_empty());

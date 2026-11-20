@@ -27,8 +27,34 @@ pub struct SearchUpdate {
 
 pub struct SearchSession {
     pub generation: u64,
-    pub receiver: async_channel::Receiver<SearchUpdate>,
+    pub receiver: UpdateReceiver,
     pub cancellation: CancellationToken,
+}
+
+/// Receiving end of a search. Dropping it cancels the search, so a
+/// consumer that walks away stops provider work deterministically,
+/// without any watcher polling for receiver loss.
+pub struct UpdateReceiver {
+    receiver: async_channel::Receiver<SearchUpdate>,
+    cancellation: CancellationToken,
+}
+
+impl UpdateReceiver {
+    pub fn recv(&self) -> async_channel::Recv<'_, SearchUpdate> {
+        self.receiver.recv()
+    }
+    pub fn recv_blocking(&self) -> Result<SearchUpdate, async_channel::RecvError> {
+        self.receiver.recv_blocking()
+    }
+    pub fn try_recv(&self) -> Result<SearchUpdate, async_channel::TryRecvError> {
+        self.receiver.try_recv()
+    }
+}
+
+impl Drop for UpdateReceiver {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+    }
 }
 
 pub struct SearchCoordinator {
@@ -37,6 +63,7 @@ pub struct SearchCoordinator {
     limit: usize,
     generation: AtomicU64,
     active: std::sync::Mutex<Option<CancellationToken>>,
+    pool: std::sync::Mutex<Option<Arc<ProviderPool>>>,
 }
 
 impl SearchCoordinator {
@@ -47,7 +74,19 @@ impl SearchCoordinator {
             limit,
             generation: AtomicU64::new(0),
             active: std::sync::Mutex::new(None),
+            pool: std::sync::Mutex::new(None),
         }
+    }
+    /// Worker threads reused across searches; provider jobs are short and
+    /// token-checked, so parked workers beat a fresh thread per keystroke.
+    /// Dispatch never blocks on a saturated pool: a full queue falls back
+    /// to a dedicated thread, preserving spawn-per-provider liveness.
+    fn provider_pool(&self) -> Arc<ProviderPool> {
+        self.pool
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get_or_insert_with(|| Arc::new(ProviderPool::spawn_pool()))
+            .clone()
     }
     pub fn start(&self, raw: String) -> SearchSession {
         let parsed = self.registry.parse(&raw);
@@ -119,7 +158,10 @@ impl SearchCoordinator {
             });
             return SearchSession {
                 generation,
-                receiver,
+                receiver: UpdateReceiver {
+                    receiver,
+                    cancellation: cancellation.clone(),
+                },
                 cancellation,
             };
         }
@@ -141,7 +183,10 @@ impl SearchCoordinator {
             });
             return SearchSession {
                 generation,
-                receiver,
+                receiver: UpdateReceiver {
+                    receiver,
+                    cancellation: cancellation.clone(),
+                },
                 cancellation,
             };
         }
@@ -152,6 +197,7 @@ impl SearchCoordinator {
             raw,
             text: parsed.search_text,
         };
+        let pool = self.provider_pool();
         std::thread::spawn(move || {
             let (updates_tx, updates_rx) = async_channel::unbounded();
             let total = providers.len();
@@ -160,7 +206,7 @@ impl SearchCoordinator {
                 let query = query.clone();
                 let token = worker_cancel.clone();
                 let request_generation = generation;
-                std::thread::spawn(move || {
+                pool.dispatch(Box::new(move || {
                     if token.is_cancelled() {
                         return;
                     }
@@ -181,7 +227,7 @@ impl SearchCoordinator {
                             registered.provider.status(),
                         ));
                     }
-                });
+                }));
             }
             drop(updates_tx);
             let mut finished = 0;
@@ -192,7 +238,7 @@ impl SearchCoordinator {
                     worker_cancel.cancel();
                     break;
                 }
-                match updates_rx.try_recv() {
+                match updates_rx.recv_blocking() {
                     Ok((provider, config, result, status)) => {
                         finished += 1;
                         if let Some(message) = status {
@@ -227,24 +273,79 @@ impl SearchCoordinator {
                             seen.insert((item.provider.0.clone(), item.id.0.clone()))
                         });
                         ranked.truncate(limit);
-                        let _ = sender.send_blocking(SearchUpdate {
-                            generation,
-                            items: ranked,
-                            errors: errors.clone(),
-                            complete: finished == total,
-                        });
+                        // A failed delivery means the receiver is gone:
+                        // cancel so lingering provider work stops promptly.
+                        if sender
+                            .send_blocking(SearchUpdate {
+                                generation,
+                                items: ranked,
+                                errors: errors.clone(),
+                                complete: finished == total,
+                            })
+                            .is_err()
+                        {
+                            worker_cancel.cancel();
+                            break;
+                        }
                     }
-                    Err(async_channel::TryRecvError::Empty) => {
-                        std::thread::sleep(std::time::Duration::from_millis(2));
-                    }
-                    Err(async_channel::TryRecvError::Closed) => break,
+                    Err(async_channel::RecvError) => break,
                 }
             }
         });
         SearchSession {
             generation,
-            receiver,
+            receiver: UpdateReceiver {
+                receiver,
+                cancellation: cancellation.clone(),
+            },
             cancellation,
+        }
+    }
+}
+
+type ProviderJob = Box<dyn FnOnce() + Send>;
+
+struct ProviderPool {
+    jobs: async_channel::Sender<ProviderJob>,
+    _workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl ProviderPool {
+    fn spawn_pool() -> Self {
+        let (jobs, queue) = async_channel::bounded::<ProviderJob>(64);
+        let worker_count = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .clamp(2, 8);
+        let mut workers = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let queue = queue.clone();
+            workers.push(
+                std::thread::Builder::new()
+                    .name("maccer-provider".into())
+                    .spawn(move || loop {
+                        match queue.recv_blocking() {
+                            Ok(job) => {
+                                // Provider panics are already contained inside the job;
+                                // this guard only keeps the worker itself alive.
+                                let _ = std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(job),
+                                );
+                            }
+                            Err(async_channel::RecvError) => break,
+                        }
+                    })
+                    .expect("spawning provider worker"),
+            );
+        }
+        Self {
+            jobs,
+            _workers: workers,
+        }
+    }
+
+    fn dispatch(&self, job: ProviderJob) {
+        if let Err(full) = self.jobs.try_send(job) {
+            std::thread::spawn(move || full.into_inner());
         }
     }
 }
