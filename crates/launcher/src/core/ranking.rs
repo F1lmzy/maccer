@@ -10,10 +10,20 @@ pub(crate) fn rank(
     query: &str,
     priorities: &std::collections::HashMap<String, i32>,
     usage: &std::collections::HashMap<(String, String), UsageStats>,
+    pre_ranked: &std::collections::HashSet<String>,
 ) {
     let mut matcher = Matcher::new(Config::DEFAULT);
     let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
     for item in items.iter_mut() {
+        let priority = f64::from(*priorities.get(&item.provider.0).unwrap_or(&0));
+        // Indexed backends such as fsearch already applied typo tolerance,
+        // location priors and frecency-like signals. Re-scoring title+keywords
+        // with nucleo would discard that ordering; only the provider-level
+        // priority offset still applies.
+        if pre_ranked.contains(&item.provider.0) {
+            item.score += priority;
+            continue;
+        }
         let text = format!("{} {}", item.title, item.keywords.join(" "));
         let mut chars = Vec::new();
         let score = pattern
@@ -25,7 +35,7 @@ pub(crate) fn rank(
         let stats = usage.get(&(item.provider.0.clone(), item.id.0.clone()));
         let uses = stats.map_or(0, |stats| stats.count);
         item.score += score
-            + f64::from(*priorities.get(&item.provider.0).unwrap_or(&0))
+            + priority
             + (uses as f64).ln_1p()
             + stats
                 .and_then(|stats| stats.last_used)

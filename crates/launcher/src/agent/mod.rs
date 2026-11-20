@@ -524,10 +524,13 @@ fn make_registry(fixture: bool) -> Result<EmbeddedRegistry> {
         };
         registry.register(apps, config.providers.apps.clone())?;
     }
-    registry.register(
-        Arc::new(CalculatorProvider::new(platform.clone())),
-        config.providers.calculator.clone(),
-    )?;
+    // Fixtures stay hermetic: no rate cache and no refresh thread.
+    let calculator = if fixture {
+        CalculatorProvider::new(platform.clone())
+    } else {
+        CalculatorProvider::with_cached_rates(platform.clone(), &config.currency)
+    };
+    registry.register(Arc::new(calculator), config.providers.calculator.clone())?;
     if !fixture {
         registry.register(
             Arc::new(WebProvider::new(
@@ -539,25 +542,25 @@ fn make_registry(fixture: bool) -> Result<EmbeddedRegistry> {
         )?;
     }
     if !fixture && config.providers.files.enabled {
+        let home = dirs::home_dir().context("finding home directory for file scope")?;
         let cache = dirs::cache_dir()
             .context("finding files cache directory")?
             .join("maccer/files.sqlite3");
-        let mut files_config = config.files.fd_config()?;
+        let mut files_config = config.files.fsearch_config(&home)?;
         if let Some(parent) = history_path()?.parent() {
             files_config.excluded.push(parent.to_path_buf());
         }
-        let index = crate::macos::fd_index::FdIndex::open(files_config, &cache)?;
-        index.start();
+        if let Some(parent) = cache.parent() {
+            files_config.excluded.push(parent.to_path_buf());
+        }
+        files_config.legacy_cache = Some(cache);
+        let index = crate::macos::fsearch_index::FsearchIndex::open(files_config)?;
         registry.register(
             Arc::new(
-                crate::providers::files::FileProvider::new(
-                    index,
-                    platform.clone(),
-                    dirs::home_dir().context("finding home directory")?,
-                )
-                .with_roots(config.files.expanded_roots()?)
-                .with_ignored_previews(config.files.expanded_ignored_previews()?)
-                .with_history(history.clone()),
+                crate::providers::files::FileProvider::new(index, platform.clone(), home)
+                    .with_roots(config.files.expanded_roots()?)
+                    .with_ignored_previews(config.files.expanded_ignored_previews()?)
+                    .with_history(history.clone()),
             ),
             config.providers.files.clone(),
         )?;

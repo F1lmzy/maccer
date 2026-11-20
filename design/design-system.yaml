@@ -272,7 +272,7 @@ states:
     - { card: "Output · success", size: [480, 364] }
     - { card: "Output · failure", size: [480, 364] }
   confirm:
-    - { card: "Confirmation · theme apply", size: [480, 355] }
+    - { card: "Confirmation · uninstall theme", size: [480, 355] }
   filmstrip:
     - { card: "Wallpapers · filmstrip", size: [984, 334] }
     - { card: "Themes · filmstrip", size: [760, 284] }

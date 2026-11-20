@@ -30,6 +30,10 @@ dirs = "6"
 global-hotkey.workspace = true
 gpui.workspace = true
 image = { version = "0.25.1", default-features = false, features = ["png"] }
+# Whole-disk name index. Vendored at v0.2.2 with the debug-overflow fix in
+# vendor/fsearch/PATCHES.md; it shares one index with the user's fsearch
+# daemon/CLI through fsearch's flock follower model.
+fsearch = { path = "../../vendor/fsearch" }
 libc = "0.2"
 meval = "0.2"
 nucleo-matcher.workspace = true

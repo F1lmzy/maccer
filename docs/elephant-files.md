@@ -1,33 +1,53 @@
-# Files provider: Elephant-style behavior
+# Files provider: fsearch backend
 
 ## Objective
-Replace per-query Spotlight/zoxide heuristics with an `fd`-discovered index of files and folders. The user requested text/image/PDF previews, opening files/folders, native drag-and-drop to other apps, copying files/paths, and `ignored_dirs`. LocalSend is excluded.
+Provide fast full-path file/folder search, previews, opening, native drag-and-drop, copying files/paths and regex `ignored_dirs` without per-keystroke filesystem work. The original implementation followed Elephant `internal/providers/files` at commit `a35b3b54ae8bfddaa3bae82d1409cf2d6dfebf3b` and used `fd`; it now embeds [fsearch](https://github.com/noahdunnagan/fsearch) 0.2.2 behind the same `FileSearch` seam.
 
-Reference inspected: Elephant `internal/providers/files` at commit `a35b3b54ae8bfddaa3bae82d1409cf2d6dfebf3b`.
+## Index ownership
+There is one fsearch index, at `~/Library/Application Support/FSearch` (`default_index_dir(home)`). maccer uses fsearch's in-process `Engine` rather than the daemon socket or `fsearch stdio`:
 
-## Design and boundaries
-- The launcher's `macos` module: direct, NUL-delimited `fd` invocation; background indexing and filesystem change notifications; bounded preview reads/thumbnail generation; AppKit file pasteboard and drag sessions.
-- `providers::files`: full-path fuzzy matching, recent-file browsing on an empty query, stable path identities, generic preview/drag contracts and file actions.
-- `core`: platform-independent preview and drag capabilities, provider revisions.
-- `ui`: asynchronous selected-item preview panel with stale-result cancellation and native drag initiation via the provider. It must not import macOS services.
-- Configuration retains `roots`/`exclude_paths` compatibility and adds Elephant-style `search_dirs`/regex `ignored_dirs`, `watch`, and preview exclusions. `fd` follows its ignore rules; no extra hardcoded personal-folder ranking is applied to this backend. zoxide/fzf are not required or used by it.
-- The index is a private, rebuildable SQLite cache, not usage history. Publish complete snapshots atomically; keep the last good snapshot on a scan failure. Refresh on debounced filesystem changes when watching is enabled. These are complete fd rescans, not incremental per-file SQL updates, so large roots can take seconds to refresh.
-- Cache normalized paths at indexing time. Like Elephant, empty browsing uses up to 100 recent files and search uses up to 1,000 candidates per root, preferring literal path terms before fuzzy-only candidates. Background change stamps include Unix change time so renames and metadata changes invalidate the selected preview without any filesystem reads in UI rendering.
-- Native dragging advertises copy only. It must never move or delete the source file. Previews never execute file content or fetch remote URLs.
+- `Engine::start(Options { dir, home, skip })` is the crate's embedding API; no external binary or per-keystroke IPC is required.
+- fsearch's `daemon.lock` chooses one owner. A second maccer/Pill frontend, `fsearch serve`, or `fsearch stdio` becomes a follower of the same saved index and FSEvents stream, and takes over if the owner exits. This is fsearch's designed multi-frontend behavior, not a maccer-specific lock.
+- On `--check`, maccer does not start an Engine and does not crawl. It mmaps `index.bin` long enough to report entry/byte counts, reads `skipped`, and probes the lock to say whether another process owns it.
+- On a second launch, the new process follows the existing owner; if none exists it owns the index. maccer's own frontend lock still limits the UI to one window, but the resident service, Pill and the `fsearch` CLI can share the backend.
+- On a frontend restart, `index.bin` is mapped and FSEvents are replayed from the saved event id. No recrawl happens; only a missing/incompatible index triggers `full_build`.
+- Because the directory is shared, a separately running fsearch daemon's skip and Full Disk Access decisions define what was crawled. maccer's `exclude_paths` still filters results, but cannot retroactively remove paths from an index another owner built. Running maccer as the owner (no `fsearch serve`) applies `exclude_paths` during the crawl.
 
-## Implementation order
-1. Test and integrate `fd` indexing, full-path/folder search, empty-query browse, ignored directories, and refresh.
-2. Add generic preview contracts and bounded text/image/PDF previews.
-3. Add native file copying/drag sessions and the GPUI preview panel.
-4. Verify the workspace, exercise real `fd` and thumbnails, and document remaining physical-interaction checks.
+The crate is vendored under `vendor/fsearch` at tag `v0.2.2` (commit `4bc11cef...`). One source patch removes an eager `b - a` in a debug-only overflow path; `vendor/fsearch/PATCHES.md` records it. `Cargo.lock` gains only the `fsearch` package and the launcher dependency edge; `libc`, `rayon`, `memchr`, `memmap2`, `regex`, `regex-syntax`, `serde` and `serde_json` were already locked at compatible versions.
 
-## Commands and tests
+## Shared service adapter
+
+`service/files.rs` wraps the same `FileProvider` in `FilesServiceProvider` and registers it with the other live providers when `maccer-service` starts with `--apps`. The service now owns the fsearch engine when it is the index owner; an embedded frontend started alongside it follows the shared index as usual. File rows, `file:{path}` identities, the fsearch score, launcher history, actions and `ignore_previews` all pass through unchanged. Text previews become `ContentBlock::Text`; image previews become opaque lazy preview assets; Quick Look-generated PDF thumbnails become generated BGRA assets through `AssetStore::store_preview_pixels`. Native file dragging remains embedded-GPUI-only because the service protocol has no drag capability. The service's normal 2 s search deadline applies; after the first fsearch crawl, file search is in-memory.
+
+## Ranking
+`FsearchIndex` is `pre_ranked`: the provider takes `Found.score` into `Item.score` and the coordinator adds only the provider priority. It does not re-score files with nucleo or add coordinator usage/recency, which would discard fsearch's typo budget, word-boundary/exactness bonuses and location priors. The file provider still adds `HistoryStore` activations exactly once, so opening a file raises it on the next search. fsearch's daemon-only `Frecency`/`git.rs` reranker is not exposed by the in-process `Engine`; maccer's own history is the frecency signal here. Using the daemon socket would add fsearch's frecency but replace in-process search with IPC and an external process dependency.
+
+For identical paths, `Found.score` is the score; malformed or absent cache entries fall back to zero/low priority rather than a second matcher. The exact-query title tie-break in `core/ranking.rs` remains.
+
+## Configuration mapping
+- `search_dirs` / `roots`: per-query `in:` scopes. The crawl is whole-disk, so a narrow root saves result work but not index space. A user-typed `in:` is overwritten by the configured root; file search cannot escape `[files]`.
+- `exclude_paths`: passed to `Options.skip` and applied as a result filter. These are literal path prefixes, matching fsearch's skip rule.
+- `ignored_dirs`: compiled as a `RegexSet` and applied to result paths. It does not become a crawl skip: fsearch skips path prefixes, and a regex like `/Library/(Caches|Logs)/` cannot be safely widened to `/Library`.
+- `watch`: accepted for old configs, but ignored; fsearch always follows FSEvents and compacts its overlay.
+- `ignore_previews`: unchanged in `providers/files.rs`; previews, drag, copy and `file:{path}` identity are untouched.
+- `fsearch`'s `content-skip.txt` applies to its content index only. The launcher performs name search, so it is not used.
+
+## Index size, browse and limits
+The 64 MiB stdout cap and ~470k-path ceiling belonged to `FdIndex`'s `fd --print0` subprocess. fsearch stores a whole-disk name index instead (2.87M entries, 113 MiB here; fsearch's content index adds 39 MiB). Its entry indices are `u32`, so the practical ceiling is memory/disk and roughly 4.29B entries, not a fixed output size. On a first run without a saved index the crawl is a long background job (32.9 s release on this machine; 668 MiB peak RSS) and `status()` reports `indexing: N entries so far` rather than pretending to be scanning a 200 ms directory.
+
+Empty-query browsing keeps 100 files. It asks fsearch for `kind:file` in widening mtime windows (1 h, 1 day, 7 days, 30 days, all), takes the top 1,000 by fsearch score, sorts them by mtime and presents the newest 100. Non-empty searches keep the 1,000-candidate budget per root, but candidates are fsearch's ranked results rather than fd's first scan rows. `tests/large_candidate_history.rs` still exercises a 20,000-item history lookup independently of this budget.
+
+## Full Disk Access
+`fsearch::has_full_disk_access()` is checked at startup. Without it, `Options.skip` includes the consent-gated folders (`Desktop`, `Documents`, `Downloads`, Library containers, Photos/Music/TV, `/Volumes`) so fsearch does not block on privacy prompts or silently open them. fsearch records skipped/denied folders in `~/Library/Application Support/FSearch/skipped`; the provider excludes configured paths from that count and reports, for example, `Full Disk Access is off (53 folders skipped) ...` in `status()`. `--check` prints the same warning and the skipped count. Granting access requires an app restart (fsearch rescans previously skipped folders on the next owner save).
+
+## Tests and verification
+Unit coverage in `macos::fsearch_index` covers scope normalization (including `/`), config validation, preview stamp changes, skipped-path accounting, hidden-path filtering, and the Full Disk Access message. Provider coverage checks that pre-ranked scores survive without nucleo rematching and that `open` uses the same canonical path reported in `row.payload["path"]`. `service::files` covers the service projection: text previews, lazy image assets, generated BGRA assets and file/directory presentation. `search_smoke` gained `--backend fd|fsearch`, `--runs`, `--quality`, `--index`, candidate top paths and p50/p95 output; the measured comparison and parity commands are in [application-search.md](application-search.md#file-search-backend-fsearch).
+
 ```sh
 cargo fmt --all -- --check
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build -p launcher
-target/debug/maccer --config config/config.example.toml --check
+cargo test -p launcher -- --test-threads=1
+cargo clippy -p launcher --all-targets --no-deps -- -D warnings
+target/debug/maccer --check
 ```
 
-Regression tests live next to each Rust implementation, use temporary filesystem fixtures and real `fd` when installed, and retain the existing UI scrolling/cancellation tests. New cases cover files and folders, full-path queries, browsing, regex exclusions, rename/delete refresh, bounded/binary text previews, PDF/image thumbnails, stale preview rejection, and clipboard/drag identity validation. Use Rust 2024, `Result` for boundary errors, and `cargo fmt` formatting. Preserve unrelated shell work, the retained-window GPUI patch, and the original roadmap.
+The old rebuildable SQLite cache (`~/Library/Caches/maccer/files.sqlite3`) is deleted after the fsearch index reports ready. It is not kept as a fallback: the provider no longer constructs `FdIndex`, and retaining a dead 72 MB cache would not make a failed fsearch startup searchable.

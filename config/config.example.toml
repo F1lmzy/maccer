@@ -23,8 +23,18 @@ max_results = 10
 enabled = true
 prefix = "="
 priority = 90
-default_search = false
+# Answer calculations and conversions in ordinary search, as Raycast and
+# Spotlight do. The prefix still scopes to the calculator when it is wanted.
+default_search = true
 max_results = 1
+
+# Currency conversion uses the ECB daily reference rates. The table is cached at
+# ~/Library/Caches/maccer/currency-rates.json and refreshed in the background
+# when it is older than max_age_seconds (1 hour to 7 days). Set refresh = false
+# to stay offline with whatever table was cached last.
+[currency]
+refresh = true
+max_age_seconds = 43200
 
 # Application catalog discovery. The system roots (/Applications,
 # /System/Applications, /System/Library/CoreServices/Applications, ~/Applications
@@ -43,19 +53,23 @@ priority = 80
 default_search = false
 max_results = 50
 
-# Requires fd: brew install fd. Files and folders are indexed in the background.
-# fd respects .gitignore/.ignore/.fdignore and skips hidden entries by default.
-# roots is accepted as an alias for search_dirs. No built-in folder boosts apply.
+# Backed by the vendored fsearch crate; no fd or external daemon is required.
+# The whole-disk name index is shared with the fsearch CLI/daemon and kept live
+# from FSEvents. roots is accepted as an alias for search_dirs. No built-in
+# folder boosts apply. Grant Full Disk Access for complete results.
 [files]
+# Query scopes for fsearch, not crawl roots: the shared index is whole-disk and
+# `in:` bounds each search. `roots` remains an alias for search_dirs.
 search_dirs = ["~"]
+# Literal path prefixes never opened by the crawl and always hidden from results.
 exclude_paths = []
-# Regular expressions, matching full absolute paths, as in Elephant Files.
+# Regular expressions over result paths. fsearch's crawl skip is a path prefix,
+# so regexes are applied to results rather than widened into an unsafe skip.
 ignored_dirs = []
 # Example: ignored_dirs = ["/Library/(Caches|Logs)/", "/Documents/Private/"]
 # Disable previews for sensitive directories without hiding their search results.
 ignore_previews = []
-# Live updates after debounced filesystem changes. Unlike Elephant's default,
-# maccer enables watching. Set false and use the Refresh File Index action instead.
+# Accepted for old configs; fsearch follows FSEvents live and ignores this.
 watch = true
 
 [providers.shell]

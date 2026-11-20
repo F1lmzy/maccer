@@ -127,6 +127,11 @@ impl SearchCoordinator {
             .iter()
             .map(|p| (p.provider.id().0, p.config.priority))
             .collect();
+        let pre_ranked: std::collections::HashSet<String> = providers
+            .iter()
+            .filter(|p| p.provider.pre_ranked())
+            .map(|p| p.provider.id().0)
+            .collect();
         if providers.is_empty() {
             let _ = sender.try_send(SearchUpdate {
                 generation,
@@ -215,6 +220,7 @@ impl SearchCoordinator {
                             &query.text,
                             &registry_priorities,
                             &usage,
+                            &pre_ranked,
                         );
                         let mut seen = std::collections::HashSet::new();
                         ranked.retain(|item| {

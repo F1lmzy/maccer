@@ -1,6 +1,6 @@
 # Maccer provider service architecture
 
-The experimental shared backend is implemented for Applications, Web Search, text Clipboard and Themes. GPUI and Pill/QML are removable native frontends. Use the [setup and operations guide](shared-service.md) for commands, current verification and remaining limits. Files, calculator and shell remain embedded-only; independent installation and retirement of embedded ownership are unfinished.
+The experimental shared backend is implemented for Applications, the Calculator (math, unit conversions and currency conversion), Files, Web Search, text Clipboard, Themes and Wallpapers. GPUI and Pill/QML are removable native frontends. Use the [setup and operations guide](shared-service.md) for commands, current verification and remaining limits. Shell remains embedded-only; independent installation and retirement of embedded ownership are unfinished.
 
 ## Ownership and navigation
 
@@ -24,7 +24,7 @@ Public objects include provider descriptors, routes, snapshots, result items, co
 | 3 | `state.theme`, negotiated `themeState`, independent of view generations |
 | 4 | Optional action confirmation prompt, explicit `confirmed` consent and `actionConfirmation` |
 | 5 | `frontend.poll`, negotiated `frontendControl` |
-| 6 | `themeWallpapers` capability; each theme's wallpapers in `themeSummary`, applied by the existing confirmed Apply |
+| 6 | `themeWallpapers` capability; each theme's wallpapers in `themeSummary`, applied by the existing Apply |
 | 7 | Wallpapers provider, `previewAssetsBgra8` capability and the `previewBgra8` asset representation, `filmstrip` section layout hint |
 | 7 | Optional `webLink` domain data carrying a provider-validated URL for a frontend-rendered web preview |
 | 8 | `themes.install` and `themes.uninstall`, negotiated `themeInstall` |
@@ -47,7 +47,7 @@ View revisions identify authoritative snapshots. Only server-retained actions ma
 
 Operation IDs deduplicate matching invocations within a session's bounded history, including retained failures. Reusing an ID with different arguments fails. This is not durable history, cross-session deduplication or cross-daemon locking. Accepted work can finish after frontend disconnect. Clients must never automatically replay an uncertain operation after reconnect or restart.
 
-Confirmed actions carry a service-issued prompt. Frontends stage snapshot-bound consent separately from accepted operations and invalidate it on query/navigation/selection changes. Only explicit confirmation sends `confirmed: true`. The service rejects omitted consent and fails closed if provider confirmation projection panics or attempts to downgrade previously issued requirements.
+Confirmed actions carry a service-issued prompt. Frontends stage snapshot-bound consent separately from accepted operations and invalidate it on query/navigation/selection changes. Only explicit confirmation sends `confirmed: true`. The service rejects omitted consent and fails closed if provider confirmation projection panics or attempts to downgrade previously issued requirements. An action without a prompt needs no consent: it runs from the one deliberate step that invoked it, as theme Apply does.
 
 Clipboard management's internal `RefreshSearch` maps to a same-query `SetQuery` outcome, preserving scope without replaying a mutation. Direct Paste remains rejected until a verified previous-application target handoff exists.
 
@@ -103,8 +103,16 @@ The service resolves `<themes>/<slug>/backgrounds/<id>` itself, using the same o
 
 Set invokes `wallpaper SLUG --id ID --json` through the shared single-flight executor with a 30-second deadline and 64 KiB output cap. It writes no theme file and no application setting, so it carries no confirmation prompt; the reply must name exactly the requested theme and wallpaper, and a `wallpaperFailed` warning is reported as a desktop-picture failure rather than a rejected identity. There is no rollback of a picture that did change.
 
+## Calculator and conversions
+
+The Calculator participates in mixed search, so it publishes no rows for input it does not understand: a provider that answers every query with an error would turn ordinary typing into an error banner. Conversions are pure functions of the query plus one immutable rate snapshot; the snapshot is read from a disk cache at construction and replaced only by a background refresh, which bumps the provider revision so open views re-search.
+
+Currency conversion is the only provider side effect that leaves the machine. The refresh runs on its own thread at most once per `[currency].max_age_seconds`, through the bounded-subprocess helper with fixed `/usr/bin/curl` arguments, a 10-second deadline and a one-MiB output cap, so a slow or hostile response cannot stall a search or flood memory. A failed refresh backs off exponentially and retains the last good table; the publication date is presented in the row subtitle and in details rather than as an error. The rate cache is a cache: reading it is bounded and validated, writing is atomic, and deleting it is always safe. `Refresh Currency Rates` is a scope action, not a row, and reports what it started instead of blocking the session on the network.
+
+The answer travels three ways, all provider-authored: the row (result as title, expression as subtitle), `calculation` domain data for a frontend that wants to render it, and details built from the payload facts. No frontend needs to know the provider exists beyond what `providers.list` publishes; the [conversion decisions](calculator-conversions.md) record why.
+
 ## Testing boundaries
 
-Fixture service mode uses in-memory providers/state and never activates apps, registers real hotkeys, monitors the native clipboard, reads personal theme state or changes the desktop. It demonstrates eight planned menu categories, not eight migrated live providers. Provider mutation acceptance uses owned helpers, copied packs, sandbox state and fake desktop effects.
+Fixture service mode uses in-memory providers/state and never activates apps, registers real hotkeys, monitors the native clipboard, reads personal theme state or changes the desktop. It demonstrates eight menu categories in fixture form; the live backend registers seven providers, including Files through the shared fsearch index. Provider mutation acceptance uses owned helpers, copied packs, sandbox state and fake desktop effects.
 
 Tests cover navigation, independent sessions, disabled providers, unknown-content fallbacks, private-payload exclusion, framing, peer security, bounded connections, stale/forged authority, once-only actions, confirmation failures, clipboard privacy, last-good theme recovery, native admission and presentation during blocked actions. DTO/fixture round trips are tested; a full validator-backed Schema conformance gate remains unfinished. Current commands and known full-suite limitations are in the [operations guide](shared-service.md#verification-and-remaining-limits).

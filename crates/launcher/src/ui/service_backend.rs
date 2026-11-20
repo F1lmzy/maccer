@@ -815,6 +815,94 @@ mod tests {
     }
 
     #[test]
+    fn web_link_data_is_not_bound_to_one_provider() {
+        // Any provider that publishes a validated link gets the same private
+        // payload, so a new provider needs no frontend change to use the panel.
+        let mut backend = ServiceBackend::connect(&std::env::temp_dir().join(format!(
+            "missing-gpui-weblink-generic-{}.sock",
+            std::process::id()
+        )))
+        .unwrap();
+        let (_, items) = backend
+            .apply_results(&json!({
+                "request":11,
+                "route":{"type":"provider","providerId":"docs"},
+                "items":[{
+                    "id":"docs:rust",
+                    "provider":"docs",
+                    "title":"Rust std",
+                    "actions":[{"id":"open","title":"Open"}],
+                    "data":{
+                        "type":"webLink",
+                        "schemaVersion":1,
+                        "url":"https://doc.rust-lang.org/std/"
+                    }
+                }]
+            }))
+            .unwrap();
+        assert_eq!(items[0].payload["url"], "https://doc.rust-lang.org/std/");
+    }
+
+    #[test]
+    fn a_new_provider_row_needs_no_frontend_code() {
+        // Everything a row draws comes from the snapshot: title, subtitle, glyph
+        // fallback text, actions, details and domain data. The frontend has no
+        // branch for this provider, and this test is the contract that it needs
+        // none.
+        let mut backend = ServiceBackend::connect(&std::env::temp_dir().join(format!(
+            "missing-gpui-new-provider-{}.sock",
+            std::process::id()
+        )))
+        .unwrap();
+        let (_, items) = backend
+            .apply_results(&json!({
+                "request":10,
+                "route":{"type":"provider","providerId":"calculator"},
+                "items":[{
+                    "id":"calculator:100 usd in eur",
+                    "provider":"calculator",
+                    "title":"87.21 EUR",
+                    "subtitle":"100 usd in eur · ECB 2026-06-19",
+                    "iconText":"=",
+                    "kind":"calculation",
+                    "detailsAvailable":true,
+                    "actions":[
+                        {"id":"copy","title":"Copy Result"},
+                        {"id":"copy-number","title":"Copy Number"}
+                    ],
+                    "data":{
+                        "type":"calculation",
+                        "schemaVersion":1,
+                        "expression":"100 usd in eur",
+                        "result":"87.21 EUR"
+                    }
+                }]
+            }))
+            .unwrap();
+        assert_eq!(items[0].provider.0, "calculator");
+        assert_eq!(items[0].title, "87.21 EUR");
+        assert_eq!(
+            items[0].subtitle.as_deref(),
+            Some("100 usd in eur · ECB 2026-06-19")
+        );
+        assert!(matches!(&items[0].icon, Some(IconDescriptor::Text(text)) if text == "="));
+        assert_eq!(
+            backend.authorized_actions[&("calculator".into(), "calculator:100 usd in eur".into())]
+                .iter()
+                .map(|action| action.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Copy Result", "Copy Number"]
+        );
+        assert!(
+            backend.details_available[&("calculator".into(), "calculator:100 usd in eur".into())]
+        );
+        // Domain data the frontend does not render leaves no trace and breaks
+        // nothing; the row is still drawn from its own fields.
+        assert!(backend.theme_cards.is_empty());
+        assert!(items[0].payload.is_null());
+    }
+
+    #[test]
     fn untrusted_web_link_data_never_reaches_the_frontend_payload() {
         for data in [
             json!({"type":"webLink","schemaVersion":1,"url":"file:///etc/passwd"}),

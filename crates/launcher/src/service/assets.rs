@@ -92,6 +92,9 @@ pub struct AssetStore {
 struct State {
     entries: HashMap<String, Entry>,
     order: VecDeque<String>,
+    /// Preview pixels produced by a provider (not by decoding a file path),
+    /// already validated and ready to serve.
+    generated: HashMap<(String, String), (AssetMetadata, Vec<u8>)>,
     next_id: u64,
 }
 impl AssetStore {
@@ -102,6 +105,7 @@ impl AssetStore {
             state: Mutex::new(State {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
+                generated: HashMap::new(),
                 next_id: 1,
             }),
             settled: Condvar::new(),
@@ -111,6 +115,42 @@ impl AssetStore {
     /// Registers a stable opaque reference without touching the filesystem or resolving the icon.
     pub fn reference(&self, path: &Path, revision: u64) -> AssetRef {
         self.register(path, revision, AssetKind::Icon)
+    }
+
+    /// Registers already-decoded straight-alpha BGRA pixels and returns a
+    /// stable reference the frontend can fetch like any other preview asset.
+    pub fn store_preview_pixels(
+        &self,
+        bgra: Vec<u8>,
+        width: u32,
+        height: u32,
+        revision: u64,
+    ) -> Result<AssetRef> {
+        let revision = revision.to_string();
+        let id = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.generated.len() >= MAX_CACHED_ASSETS {
+                state.generated.clear();
+            }
+            let id = format!("file-preview-{}", state.next_id);
+            state.next_id = state
+                .next_id
+                .checked_add(1)
+                .expect("asset id space exhausted");
+            id
+        };
+        let (metadata, bytes) =
+            validate_pixels(&id, &revision, REPRESENTATION_PREVIEW, width, height, bgra)?;
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generated
+            .insert((id.clone(), revision.clone()), (metadata, bytes));
+        Ok(AssetRef {
+            id,
+            revision,
+            representations: vec![REPRESENTATION_PREVIEW.into()],
+        })
     }
 
     /// Registers a lazily decoded wallpaper thumbnail for `path`.
@@ -201,6 +241,17 @@ impl AssetStore {
     ) -> Result<(AssetMetadata, Vec<u8>)> {
         let limits = AssetLimits::for_representation(representation)
             .ok_or_else(|| anyhow!("ASSET_UNSUPPORTED_REPRESENTATION"))?;
+        if representation == REPRESENTATION_PREVIEW
+            && let Some(value) = self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .generated
+                .get(&(id.to_owned(), revision.to_owned()))
+                .cloned()
+        {
+            return Ok(value);
+        }
         // Claim the decode, reuse a settled value, or wait for the thread that
         // already claimed it.
         let (path, kind) = {

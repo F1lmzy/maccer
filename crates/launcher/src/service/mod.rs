@@ -1,7 +1,9 @@
 //! Shared Maccer service sessions, searchable home, and optional live application adapters.
 mod applications;
 mod assets;
+mod calculator;
 mod clipboard;
+mod files;
 mod fixtures;
 mod frontend;
 mod menu;
@@ -28,7 +30,9 @@ pub use applications::{
     application_service_with_theme_catalog, application_service_with_themes,
 };
 pub use assets::{AssetStore, IconResolver, NativeIconResolver};
+pub use calculator::CalculatorServiceProvider;
 pub use clipboard::{ClipboardMonitor, ClipboardServiceProvider};
+pub use files::FilesServiceProvider;
 pub use frontend::FrontendRouter;
 pub use menu::ItemPresentation;
 pub use server::{MAX_CLIENTS, Server};

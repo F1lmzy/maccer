@@ -10,6 +10,7 @@ pub mod file_preview;
 pub mod file_tools;
 pub mod file_transfer;
 mod frontend_instance;
+pub mod fsearch_index;
 mod hotkey;
 #[cfg(target_os = "macos")]
 mod image_thumbnail;

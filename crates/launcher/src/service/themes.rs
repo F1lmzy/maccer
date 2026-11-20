@@ -300,7 +300,7 @@ impl Provider for ThemeServiceProvider {
         {
             vec![Action {
                 id: ActionId("apply".into()),
-                title: "Apply theme…".into(),
+                title: "Apply theme".into(),
             }]
         } else {
             vec![]
@@ -387,7 +387,7 @@ impl ServiceProvider for ThemeServiceProvider {
     }
     fn description(&self) -> &str {
         if self.apply.is_some() {
-            "Browse palettes and explicitly confirm Apply. Apply also sets that theme's wallpaper."
+            "Browse palettes and apply one in a single step. Apply also sets that theme's wallpaper."
         } else {
             "Browse theme palettes. Read-only; applying themes is not enabled."
         }
@@ -452,20 +452,9 @@ removed from disk and this cannot be undone."
                 ),
             };
         }
-        if self.apply.is_none() || action.id.0 != "apply" {
-            return None;
-        }
-        let entry = self.entry_for(item)?;
-        Some(match entry.wallpapers.first() {
-            Some(wallpaper) => format!(
-                "Apply \"{}\"? This writes theme files, updates app settings, reloads apps and sets the desktop wallpaper to \"{}\".",
-                entry.palette.name, wallpaper.label
-            ),
-            None => format!(
-                "Apply \"{}\"? This writes theme files, updates app settings and reloads apps. The wallpaper will not change.",
-                entry.palette.name
-            ),
-        })
+        // Apply is a single deliberate step: picking the palette and running its
+        // one action is the consent, so it carries no prompt to confirm.
+        None
     }
     fn presentation(&self, item: &Item) -> ItemPresentation {
         let entry = self.entry_for(item);

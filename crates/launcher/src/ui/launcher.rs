@@ -184,11 +184,11 @@ impl Default for WebPreviewOptions {
 }
 
 impl WebPreviewOptions {
-    /// Prewarming earns its memory only when the selected row is the web
-    /// result the user is about to open. App, file and clipboard selections
-    /// never start WebKit.
+    /// Prewarming earns its memory only when the selected row publishes a web
+    /// page the user is about to open. App, file and clipboard selections never
+    /// start WebKit, and no provider name is involved.
     pub fn should_prewarm(&self, selected: Option<&Item>) -> bool {
-        self.inline && self.prewarm && selected.is_some_and(|item| item.provider.0 == "web")
+        self.inline && self.prewarm && selected.is_some_and(|item| web_link_url(item).is_some())
     }
 }
 
@@ -2236,28 +2236,14 @@ impl Launcher {
                     },
                 });
             } else {
-                let own = self
-                    .service
-                    .as_ref()
-                    .and_then(|service| {
-                        service
-                            .authorized_actions
-                            .get(&(item.provider.0.clone(), item.id.0.clone()))
-                            .cloned()
-                    })
-                    .or_else(|| {
-                        self.coordinator.as_ref().and_then(|coordinator| {
-                            coordinator
-                                .registry
-                                .get(&item.provider)
-                                .map(|p| p.actions(&item))
-                        })
-                    })
-                    .unwrap_or_default();
-                actions.extend(own.into_iter().map(|action| LauncherAction {
-                    item: item.clone(),
-                    action,
-                }));
+                actions.extend(
+                    self.item_actions(&item)
+                        .into_iter()
+                        .map(|action| LauncherAction {
+                            item: item.clone(),
+                            action,
+                        }),
+                );
             }
         }
         if let Some(service) = &self.service {
@@ -2277,6 +2263,29 @@ impl Launcher {
             .state
             .action_index
             .min(self.actions.len().saturating_sub(1));
+    }
+
+    /// The actions the row itself publishes, in provider order. The first one is
+    /// what Return runs, and the capability a frontend attaches to a row (the
+    /// native web panel) keys off that action rather than a provider id.
+    fn item_actions(&self, item: &Item) -> Vec<Action> {
+        self.service
+            .as_ref()
+            .and_then(|service| {
+                service
+                    .authorized_actions
+                    .get(&(item.provider.0.clone(), item.id.0.clone()))
+                    .cloned()
+            })
+            .or_else(|| {
+                self.coordinator.as_ref().and_then(|coordinator| {
+                    coordinator
+                        .registry
+                        .get(&item.provider)
+                        .map(|p| p.actions(item))
+                })
+            })
+            .unwrap_or_default()
     }
 
     /// The panel labels `state` shows: the action titles, in panel order.
@@ -2370,8 +2379,8 @@ impl Launcher {
             };
         }
         let error_height = if self.visible_error().is_some()
-            && self.state.screen == Some(Screen::Search)
-            && !self.state.items.is_empty()
+            && (self.state.screen == Some(Screen::Actions)
+                || (self.state.screen == Some(Screen::Search) && !self.state.items.is_empty()))
         {
             24.
         } else {
@@ -2809,10 +2818,14 @@ impl Launcher {
         if self.activation_in_flight.is_some() {
             return;
         }
-        // A web search opens its page in the native panel instead of the
-        // browser. If WebKit or the AppKit host is unavailable, fall through
-        // to the provider's ordinary Open action.
-        if let Some(url) = web_search_url(&item, &action)
+        // A row that publishes a web page opens it in the native panel instead
+        // of the browser. If WebKit or the AppKit host is unavailable, fall
+        // through to the provider's ordinary Open action.
+        let primary = self
+            .item_actions(&item)
+            .first()
+            .is_some_and(|first| first.id == action.id);
+        if let Some(url) = web_search_url(&item, primary)
             && self.show_web_preview(url, cx)
         {
             self.error = None;
@@ -3254,6 +3267,22 @@ impl Render for Launcher {
                         );
                 }
             } else if state == Some(Screen::Actions) {
+                // A command run from the panel reports its failure here: the
+                // panel is the whole screen, so a silent error would look like
+                // the action never ran.
+                if let Some(error) = self.visible_error() {
+                    root = root.child(
+                        div()
+                            .debug_selector(|| "launcher-error".into())
+                            .px_4()
+                            .pb_1()
+                            .text_size(px(11.))
+                            .line_height(px(14.))
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(error.clone()),
+                    );
+                }
                 for (index, entry) in actions
                     .iter()
                     .enumerate()
@@ -3508,13 +3537,13 @@ fn service_action_is_current(in_flight: Option<u64>, request: u64) -> bool {
     in_flight == Some(request)
 }
 
-/// The configured web provider's primary action carries the encoded search
-/// URL in its item payload. Service rows receive the same URL as `webLink`
-/// domain data, which `ServiceBackend` copies into this payload.
-fn web_search_url(item: &Item, action: &Action) -> Option<String> {
-    if item.provider.0 != "web" || action.id.0 != "search" {
-        return None;
-    }
+/// The validated HTTP(S) destination a provider published for a row.
+///
+/// Service rows receive it as `webLink` domain data, which `ServiceBackend`
+/// copies into the payload; embedded web rows carry the same URL there. Keying
+/// on the link rather than on a provider id is what lets any provider publish a
+/// page the frontend can render itself.
+fn web_link_url(item: &Item) -> Option<String> {
     let url = item
         .payload
         .get("url")
@@ -3524,6 +3553,12 @@ fn web_search_url(item: &Item, action: &Action) -> Option<String> {
         return None;
     }
     Some(url.to_owned())
+}
+
+/// The URL the native panel renders when the row's primary action runs.
+/// Secondary actions keep their own meaning, such as copying the URL.
+fn web_search_url(item: &Item, primary: bool) -> Option<String> {
+    primary.then(|| web_link_url(item)).flatten()
 }
 
 /// Piecewise-linear lookup across the three strip slots, clamped at the last.
@@ -3750,10 +3785,13 @@ mod tests {
         assert_eq!(provider_label(""), None);
         assert_eq!(provider_label("web").as_deref(), Some("Web"));
         assert_eq!(provider_label("clipboard").as_deref(), Some("Clipboard"));
+        // A provider added to the backend needs no frontend label rule.
+        assert_eq!(provider_label("calculator").as_deref(), Some("Calculator"));
+        assert_eq!(provider_label("docs").as_deref(), Some("Docs"));
     }
 
     #[test]
-    fn prewarming_waits_for_a_selected_web_result_and_respects_both_opt_outs() {
+    fn prewarming_waits_for_a_selected_linked_result_and_respects_both_opt_outs() {
         let item = |provider: &str| Item {
             id: ItemId(format!("{provider}:one")),
             provider: ProviderId(provider.into()),
@@ -3764,28 +3802,34 @@ mod tests {
             score: 0.0,
             payload: serde_json::Value::Null,
         };
+        let linked = |provider: &str| Item {
+            payload: serde_json::json!({"url": "https://example.com"}),
+            ..item(provider)
+        };
         let options = WebPreviewOptions::default();
-        // Nothing selected, or an app/file row: WebKit must stay unloaded.
+        // Nothing selected, or a row with no page to render: WebKit stays unloaded.
         assert!(!options.should_prewarm(None));
         assert!(!options.should_prewarm(Some(&item("apps"))));
         assert!(!options.should_prewarm(Some(&item("files"))));
-        assert!(options.should_prewarm(Some(&item("web"))));
+        assert!(options.should_prewarm(Some(&linked("web"))));
+        // The panel follows the published link, not the provider's name.
+        assert!(options.should_prewarm(Some(&linked("docs"))));
 
         let cold = WebPreviewOptions {
             prewarm: false,
             ..options.clone()
         };
-        assert!(!cold.should_prewarm(Some(&item("web"))));
+        assert!(!cold.should_prewarm(Some(&linked("web"))));
         // Opening results in the browser makes a warm panel pure waste.
         let external = WebPreviewOptions {
             inline: false,
             ..options
         };
-        assert!(!external.should_prewarm(Some(&item("web"))));
+        assert!(!external.should_prewarm(Some(&linked("web"))));
     }
 
     #[test]
-    fn web_search_url_is_bound_to_the_web_provider_and_http_schemes() {
+    fn web_search_url_follows_the_published_link_and_the_primary_action() {
         let item = |provider: &str, url: serde_json::Value| Item {
             id: ItemId("web:google".into()),
             provider: ProviderId(provider.into()),
@@ -3796,45 +3840,39 @@ mod tests {
             score: 0.0,
             payload: serde_json::json!({"url": url}),
         };
-        let search = Action {
-            id: ActionId("search".into()),
-            title: "Search".into(),
-        };
         assert_eq!(
             web_search_url(
                 &item(
                     "web",
                     serde_json::json!("https://www.google.com/search?q=rust")
                 ),
-                &search
+                true
             )
             .as_deref(),
             Some("https://www.google.com/search?q=rust")
         );
-        assert!(
+        // Any provider publishing a validated link gets the same panel; only
+        // the row's primary action opens it.
+        assert_eq!(
             web_search_url(
-                &item("apps", serde_json::json!("https://example.com")),
-                &search
+                &item("docs", serde_json::json!("https://example.com")),
+                true
             )
-            .is_none()
+            .as_deref(),
+            Some("https://example.com")
         );
-        assert!(
-            web_search_url(
-                &item("web", serde_json::json!("file:///etc/passwd")),
-                &search
-            )
-            .is_none()
-        );
-        let copy = Action {
-            id: ActionId("copy-url".into()),
-            title: "Copy URL".into(),
-        };
         assert!(
             web_search_url(
                 &item("web", serde_json::json!("https://example.com")),
-                &copy
+                false
             )
             .is_none()
+        );
+        assert!(
+            web_search_url(&item("web", serde_json::json!("file:///etc/passwd")), true).is_none()
+        );
+        assert!(
+            web_search_url(&item("web", serde_json::json!("javascript:alert(1)")), true).is_none()
         );
     }
 
@@ -5695,7 +5733,9 @@ mod tests {
             }
         }
         fn action_confirmation(&self, item: &Item, _: &Action) -> Option<String> {
-            (!item.id.0.ends_with("ins"))
+            // Only the destructive row is staged; a scope command runs as soon
+            // as its field is submitted, like theme install does.
+            (item.id.0 == "options:rem")
                 .then(|| "Are you sure you want to remove this option?".into())
         }
     }
@@ -5886,7 +5926,7 @@ mod tests {
             assert_eq!(
                 panel,
                 [
-                    "Apply theme…",
+                    "Apply theme",
                     "Install a theme from GitHub…",
                     "Uninstall a theme…"
                 ]
@@ -6041,6 +6081,97 @@ mod tests {
                 .unwrap()
         });
         assert!(activated.lock().unwrap().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_scope_command_sends_the_value_its_dialog_collected(cx: &mut TestAppContext) {
+        let activated: Recorded = Default::default();
+        let server = option_service(activated.clone());
+        let window = open_service(cx, &server.socket());
+        enter_options_scope(cx, &window);
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, cx| {
+                    select_option(launcher, "options:ins");
+                    launcher.on_actions(&OpenActions, window, cx);
+                    launcher.on_move_down(&MoveDown, window, cx);
+                    launcher.on_confirm(&Confirm, window, cx);
+                    assert!(launcher.pending_input.is_some(), "command dialog");
+                    launcher.dialog_input.update(cx, |input, cx| {
+                        input.set_text("https://github.com/owner/aura".into(), cx)
+                    });
+                    launcher.on_confirm(&Confirm, window, cx);
+                    assert!(
+                        launcher.pending_input.is_none(),
+                        "the dialog closes on submit"
+                    );
+                    assert!(
+                        launcher
+                            .service
+                            .as_ref()
+                            .unwrap()
+                            .pending_confirmation
+                            .is_none(),
+                        "a command without a prompt is sent immediately"
+                    );
+                })
+                .unwrap()
+        });
+        poll_service_until(cx, &window, "command activation", |_| {
+            activated.lock().unwrap().len() == 1
+        });
+        cx.run_until_parked();
+        let recorded = activated.lock().unwrap().clone();
+        assert_eq!(
+            recorded.len(),
+            1,
+            "{:?}",
+            cx.read(|cx| window.read(cx).unwrap().error.clone())
+        );
+        assert_eq!(recorded[0].0, "options:new");
+        assert_eq!(
+            recorded[0].1,
+            [(
+                "link".to_owned(),
+                "https://github.com/owner/aura".to_owned()
+            )]
+            .into_iter()
+            .collect()
+        );
+    }
+
+    #[gpui::test]
+    fn a_failed_command_reports_itself_in_the_actions_panel(cx: &mut TestAppContext) {
+        let activated: Recorded = Default::default();
+        let server = option_service(activated);
+        let window = open_service(cx, &server.socket());
+        let view = window.root(cx).unwrap();
+        enter_options_scope(cx, &window);
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, cx| {
+                    select_option(launcher, "options:ins");
+                    launcher.on_actions(&OpenActions, window, cx);
+                    launcher.error = Some("The theme helper failed or did not finish.".into());
+                    launcher.resize_window(window);
+                })
+                .unwrap()
+        });
+        let bounds = cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
+        let mut visual = VisualTestContext::from_window(*window, cx);
+        visual.simulate_resize(bounds.size);
+        visual.draw(
+            point(px(0.), px(0.)),
+            size(
+                AvailableSpace::Definite(bounds.size.width),
+                AvailableSpace::Definite(bounds.size.height),
+            ),
+            |_, _| view.clone().into_any_element(),
+        );
+        assert!(
+            visual.debug_bounds("launcher-error").is_some(),
+            "the panel says why the command failed"
+        );
     }
 
     #[gpui::test]
@@ -7822,19 +7953,24 @@ mod tests {
                         .collect();
                     launcher.state.action_index = 11;
                     launcher.resize_window(window);
-                    assert_eq!(window.bounds().size, size(px(480.), px(348.)));
+                    // The panel carries its own error line, so the window grows.
+                    assert_eq!(window.bounds().size, size(px(480.), px(372.)));
                 })
                 .unwrap()
         });
         let mut visual = VisualTestContext::from_window(*window, cx);
-        visual.simulate_resize(size(px(480.), px(348.)));
+        visual.simulate_resize(size(px(480.), px(372.)));
         visual.draw(
             point(px(0.), px(0.)),
             size(
                 AvailableSpace::Definite(px(480.)),
-                AvailableSpace::Definite(px(348.)),
+                AvailableSpace::Definite(px(372.)),
             ),
             |_, _| view.clone().into_any_element(),
+        );
+        assert!(
+            visual.debug_bounds("launcher-error").is_some(),
+            "the panel says why the action failed"
         );
         let container = visual.debug_bounds("launcher-container").unwrap();
         let selected = visual.debug_bounds("action-11").unwrap();

@@ -85,6 +85,11 @@ pub trait Provider: Send + Sync {
     fn revision(&self) -> u64 {
         0
     }
+    /// True when the provider already ranked its items and the coordinator
+    /// must not re-score them with nucleo or launcher history.
+    fn pre_ranked(&self) -> bool {
+        false
+    }
     /// Loading or degraded-backend message shown alongside available results.
     fn status(&self) -> Option<String> {
         None

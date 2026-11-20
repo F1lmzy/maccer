@@ -50,6 +50,13 @@ impl FileProvider {
             .collect();
         self
     }
+    /// Whether content previews are disabled for this directory. Kept here so
+    /// service adapters can honor `ignore_previews` before registering an asset.
+    pub fn preview_disabled(&self, path: &Path) -> bool {
+        self.ignored_previews
+            .iter()
+            .any(|ignored| path.starts_with(ignored))
+    }
     fn file_path<'a>(&self, item: &'a Item) -> Result<&'a Path> {
         let path = Path::new(
             item.payload["path"]
@@ -92,6 +99,9 @@ impl Provider for FileProvider {
     }
     fn revision(&self) -> u64 {
         self.search.revision()
+    }
+    fn pre_ranked(&self) -> bool {
+        self.search.pre_ranked()
     }
     fn status(&self) -> Option<String> {
         self.search.status()
@@ -213,6 +223,7 @@ impl Provider for FileProvider {
             AtomKind::Fuzzy,
         );
         let mut candidates = Vec::new();
+        let pre_ranked = self.search.pre_ranked();
         for (position, path) in paths.into_iter().enumerate() {
             if ctx.cancellation.is_cancelled() {
                 return Ok(vec![]);
@@ -221,55 +232,61 @@ impl Provider for FileProvider {
                 .file_name()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let mut buffer = Vec::new();
-            let Some(matched) = pattern.score(
-                Utf32Str::new(
-                    if indexed {
-                        path.to_str().unwrap_or(&title)
-                    } else {
-                        &title
-                    },
-                    &mut buffer,
-                ),
-                &mut matcher,
-            ) else {
-                continue;
-            };
-            let metadata = self.search.metadata(&path);
-            let directory = directories
-                .iter()
-                .take(256)
-                .filter(|d| {
-                    d.path != self.home && !roots.contains(&d.path) && path.starts_with(&d.path)
-                })
-                .max_by_key(|d| d.path.components().count());
-            let directory_bonus =
-                directory.map_or(0.0, |d| 24.0 * d.score.ln_1p() / max_directory_score);
-            let personal_bonus = if !indexed
-                && ["Documents", "Desktop", "Downloads"]
+            // An indexed backend that already ranked (fsearch) keeps its
+            // score: only appends the launcher's own history below.
+            let score = if pre_ranked {
+                self.search.hit_score(&path).unwrap_or(0.0)
+            } else {
+                let mut buffer = Vec::new();
+                let Some(matched) = pattern.score(
+                    Utf32Str::new(
+                        if indexed {
+                            path.to_str().unwrap_or(&title)
+                        } else {
+                            &title
+                        },
+                        &mut buffer,
+                    ),
+                    &mut matcher,
+                ) else {
+                    continue;
+                };
+                let metadata = self.search.metadata(&path);
+                let directory = directories
                     .iter()
-                    .any(|dir| path.starts_with(self.home.join(dir)))
-            {
-                4.0
-            } else {
-                0.0
-            };
-            let browse_bonus = if indexed && text.is_empty() {
-                40.0 / (1.0 + position as f64 / 50.0)
-            } else {
-                0.0
-            };
-            let score = browse_bonus
-                + f64::from(matched) * 0.2
-                + directory_bonus
-                + personal_bonus
-                + 20.0 * recency(metadata.last_used, now)
-                + (metadata.use_count as f64).ln_1p().min(4.0) * 5.0
-                + (if indexed && text.is_empty() {
-                    80.0
-                } else {
+                    .take(256)
+                    .filter(|d| {
+                        d.path != self.home && !roots.contains(&d.path) && path.starts_with(&d.path)
+                    })
+                    .max_by_key(|d| d.path.components().count());
+                let directory_bonus =
+                    directory.map_or(0.0, |d| 24.0 * d.score.ln_1p() / max_directory_score);
+                let personal_bonus = if !indexed
+                    && ["Documents", "Desktop", "Downloads"]
+                        .iter()
+                        .any(|dir| path.starts_with(self.home.join(dir)))
+                {
                     4.0
-                }) * recency(metadata.modified, now);
+                } else {
+                    0.0
+                };
+                let browse_bonus = if indexed && text.is_empty() {
+                    40.0 / (1.0 + position as f64 / 50.0)
+                } else {
+                    0.0
+                };
+                browse_bonus
+                    + f64::from(matched) * 0.2
+                    + directory_bonus
+                    + personal_bonus
+                    + 20.0 * recency(metadata.last_used, now)
+                    + (metadata.use_count as f64).ln_1p().min(4.0) * 5.0
+                    + (if indexed && text.is_empty() {
+                        80.0
+                    } else {
+                        4.0
+                    }) * recency(metadata.modified, now)
+            };
             let directory = self.search.is_directory(&path);
             candidates.push(Item {
                 id: ItemId(format!("file:{}", path.display())),
@@ -527,6 +544,50 @@ mod tests {
         item.id = ItemId("file:/unrelated".into());
         assert!(p.begin_drag(&item).is_err());
     }
+    struct RealFiles(PathBuf);
+    impl FileSearch for RealFiles {
+        fn search(
+            &self,
+            _: &str,
+            _: Option<&Path>,
+            _: &CancellationToken,
+            _: usize,
+        ) -> Result<Vec<PathBuf>> {
+            Ok(vec![self.0.clone()])
+        }
+    }
+    #[test]
+    fn open_uses_the_canonical_path_the_row_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.txt");
+        std::fs::write(&file, "hello").unwrap();
+        let canonical = file.canonicalize().unwrap();
+        let transfers = Arc::new(Transfers::default());
+        let p = FileProvider::new(
+            Arc::new(RealFiles(canonical.clone())),
+            transfers.clone(),
+            dir.path().canonicalize().unwrap(),
+        );
+        let mut ctx = context();
+        ctx.limit = 1;
+        let item = p.search(&query("report"), &ctx).unwrap().remove(0);
+        assert_eq!(
+            item.payload["path"].as_str().unwrap(),
+            canonical.to_str().unwrap()
+        );
+        p.activate(
+            &item,
+            &Action {
+                id: ActionId("open".into()),
+                title: "Open".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            *transfers.0.lock().unwrap(),
+            [format!("open:{}", canonical.display())]
+        );
+    }
     struct IndexedFiles;
     impl FileSearch for IndexedFiles {
         fn is_indexed(&self) -> bool {
@@ -601,6 +662,48 @@ mod tests {
                 .iter()
                 .any(|a| a.id.0 == "open-directory")
         );
+    }
+    struct PreRankedFiles;
+    impl FileSearch for PreRankedFiles {
+        fn is_indexed(&self) -> bool {
+            true
+        }
+        fn pre_ranked(&self) -> bool {
+            true
+        }
+        fn hit_score(&self, path: &Path) -> Option<f64> {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".pdf"))
+                .and_then(|stem| stem.parse::<f64>().ok())
+        }
+        fn search(
+            &self,
+            _: &str,
+            _: Option<&Path>,
+            _: &CancellationToken,
+            _: usize,
+        ) -> Result<Vec<PathBuf>> {
+            Ok(vec![
+                "/Users/test/Documents/30.pdf".into(),
+                "/Users/test/Documents/10.pdf".into(),
+            ])
+        }
+    }
+    #[test]
+    fn pre_ranked_backend_scores_survive_without_nucleo_rematching() {
+        let p = FileProvider::new(
+            Arc::new(PreRankedFiles),
+            Arc::new(Fake),
+            "/Users/test".into(),
+        );
+        // "zzz" matches neither title; a re-scoring backend would drop both.
+        let mut ctx = context();
+        ctx.limit = 50;
+        let items = p.search(&query("zzz"), &ctx).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].score, 30.0);
+        assert_eq!(items[1].score, 10.0);
     }
     impl FileSearch for Files {
         fn search(

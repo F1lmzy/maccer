@@ -260,7 +260,7 @@ fn catalog_failure_retains_entries_but_expires_old_detail_authority() {
 }
 
 #[test]
-fn a_theme_publishes_the_wallpapers_it_ships_and_names_one_on_apply() {
+fn a_theme_publishes_the_wallpapers_it_ships() {
     use launcher_agent::protocol::ThemeWallpaper;
     use std::collections::BTreeMap;
 
@@ -327,7 +327,7 @@ fn a_theme_publishes_the_wallpapers_it_ships_and_names_one_on_apply() {
         Some(DomainData::ThemeSummary { wallpapers, .. }) if wallpapers.is_empty()
     ));
 
-    // With mutation enabled, Apply names the wallpaper it will set.
+    // With mutation enabled, Apply is offered and runs without a prompt.
     let applying = Running::with_apply_catalog(
         ThemeCatalog::from_catalog(
             palettes(),
@@ -354,17 +354,12 @@ fn a_theme_publishes_the_wallpapers_it_ships_and_names_one_on_apply() {
         .unwrap();
     let item = &scoped.sections[0].items[0];
     assert_eq!(item.actions.len(), 1);
-    assert_eq!(item.actions[0].title, "Apply theme…");
-    assert_eq!(
-        item.actions[0].confirmation.as_deref(),
-        Some(
-            "Apply \"Night Blue\"? This writes theme files, updates app settings, reloads apps and sets the desktop wallpaper to \"Totoro\"."
-        )
-    );
+    assert_eq!(item.actions[0].title, "Apply theme");
+    assert_eq!(item.actions[0].confirmation, None);
 }
 
 #[test]
-fn a_pack_without_wallpapers_says_the_wallpaper_will_not_change() {
+fn a_pack_without_wallpapers_is_still_applyable() {
     let applying = Running::with_apply_catalog(
         ThemeCatalog::from_palettes(palettes()).unwrap(),
         true,
@@ -381,11 +376,11 @@ fn a_pack_without_wallpapers_says_the_wallpaper_will_not_change() {
         )
         .unwrap();
     let item = &view.sections[0].items[0];
+    assert_eq!(item.actions.len(), 1);
+    assert_eq!(item.actions[0].confirmation, None);
     assert_eq!(
-        item.actions[0].confirmation.as_deref(),
-        Some(
-            "Apply \"Night Blue\"? This writes theme files, updates app settings and reloads apps. The wallpaper will not change."
-        )
+        item.subtitle.as_deref(),
+        Some("night-blue · dark · preview · no wallpaper")
     );
 }
 

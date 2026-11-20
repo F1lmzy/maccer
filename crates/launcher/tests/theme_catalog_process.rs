@@ -95,31 +95,8 @@ fn live_catalog_uses_configured_helper_and_leaves_active_palette_unchanged() {
     let item = &view.sections[0].items[0];
     assert_eq!(item.title, "Owned Catalog Preview");
     assert_eq!(item.actions.len(), 1);
-    assert!(
-        item.actions[0]
-            .confirmation
-            .as_deref()
-            .unwrap()
-            .contains("wallpaper")
-    );
-    let unconfirmed = launcher_agent::protocol::InvokeActionParams {
-        view_id: view.view_id.clone(),
-        revision: view.revision.clone(),
-        action_ref: item.actions[0].action_ref.clone(),
-        operation_id: "unconfirmed".into(),
-        confirmed: false,
-        input: Default::default(),
-    };
-    let error = client.invoke(&unconfirmed).unwrap_err();
-    assert_eq!(
-        error
-            .downcast_ref::<launcher_agent::client::RemoteError>()
-            .unwrap()
-            .0
-            .data
-            .code,
-        "CONFIRMATION_REQUIRED"
-    );
+    // Apply runs on the one action, so browsing never stages a prompt.
+    assert_eq!(item.actions[0].confirmation, None);
     let details = client
         .get_details(&GetDetailsParams {
             view_id: view.view_id,

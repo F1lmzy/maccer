@@ -92,3 +92,80 @@ maccer adopts the separation between matching and icons, not Vicinae's matcher, 
 Commit `5a3034b511ba83c3225f662496f78fe5e3b8f661` in [ospfranco/sol](https://github.com/ospfranco/sol/tree/5a3034b511ba83c3225f662496f78fe5e3b8f661): `ApplicationSearcher.getAllApplications` enumerates native application metadata, the JSI bridge returns name/localized name/URL/running state without icon bytes, and `src/stores/ui.store.tsx` builds and searches a MiniSearch index. Filesystem events trigger application re-indexing rather than rediscovery on every query.
 
 The common principle is to keep the keystroke path in memory and defer expensive presentation assets. Switching fuzzy-match libraries would not have fixed maccer's measured icon bottleneck.
+
+## File search backend (fsearch)
+
+The files provider now implements the `FileSearch` seam with an in-process `fsearch::Engine` (`crates/launcher/src/macos/fsearch_index.rs`) instead of `fd` plus SQLite. `Spotlight`, `FdIndex` and `FsearchIndex` remain available behind the trait; `providers/files.rs` still owns previews, `ignore_previews`, drag/copy, the `file:{path}` identity and the `/` prefix. The same provider is registered in the shared service through `service/files.rs`, so the service home menu now has a Files entry and projects rows, actions and bounded previews through the protocol; only native dragging remains embedded-only.
+
+### Ownership and ranking decisions
+
+- **Owner:** in-process `Engine`, sharing fsearch's default data directory with its daemon and CLI. The first process with `daemon.lock` owns the index; maccer, Pill, a second frontend, `fsearch serve` and `fsearch stdio` can all follow the same index and take over if the owner exits. We did not choose the socket or `stdio` frontend because they require an external fsearch process and put IPC on the keystroke path; the in-process crate is fsearch's embedding API and still interoperates with the daemon.
+- **`--check`:** reads `index.bin` (entry/byte counts), `skipped`, and the lock state. It does not start an Engine or crawl. A second launch follows the owner; the next frontend restart mmaps the saved index and replays FSEvents since its saved id, with no recrawl.
+- **Ranking:** `FsearchIndex` is `pre_ranked`. `Found.score` is placed in `Item.score`, the provider adds maccer history once, and `core::ranking::rank` adds only the provider priority. It deliberately skips nucleo re-scoring over `title + keywords` and the coordinator's own usage/recency, which would discard fsearch's typo budget, word-boundary/exactness bonuses and location priors. fsearch's daemon-only `Frecency`/`git.rs` reranker is not exposed by `Engine`, so launcher history is the in-process frecency signal.
+
+### Configuration
+
+`search_dirs`/`roots` are per-query `in:` scopes and cannot be escaped by a typed `in:`. Literal `exclude_paths` become crawl skips and result filters. Regex `ignored_dirs` remain result filters because fsearch's skip rule is a path prefix. `watch` is accepted but fsearch is always live. `content-skip.txt` only affects fsearch's content index, which the launcher does not use. If an `fsearch serve` daemon owns the shared index, its skip/FDA rules define what was crawled; maccer still filters configured exclusions from results.
+
+### Measurements
+
+Release build, same machine, one process per backend/query, one warmup query then **21 timed runs per query**, 50-result limit, root `/Users/srirajkavin`. `fd` rebuilds its full index in each process; `fsearch` loads the persistent index and replays events. Times in ms.
+
+| Query | Results | fd cold index | fd p50 | fd p95 | fsearch cold load | fsearch p50 | fsearch p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `report` | 50 | 6,360 | 40.85 | 41.10 | 113 | 2.81 | 3.12 |
+| `screenshot` | 50 | 10,970 | 46.42 | 47.64 | 2,170 | 0.31 | 0.36 |
+| `main` | 50 | 10,934 | 39.80 | 41.50 | 490 | 4.40 | 4.70 |
+| `pdf` | 50 | 6,440 | 37.24 | 37.52 | 493 | 7.90 | 9.76 |
+| `a` | 50 | 11,995 | 1.85 | 2.00 | 490 | 2.12 | 2.17 |
+| empty (`/` browse) | 50 | 10,760 | 0.154 | 0.184 | 502 | 1.54 | 1.60 |
+
+The fsearch cold-load times are index map + FSEvents replay for an existing index (0.1–2.2 s here). A first run with no index is a different job: 32.9 s wall and 668 MiB peak RSS on this machine, producing a 114.7 MiB name index for 2.9M entries. The empty-query path returns the newest 100 files from fsearch's top 1,000 in widening mtime windows; fd answers an empty query from the recent files already in its snapshot, hence its faster sub-millisecond browse. fsearch's advantage is on ordinary name queries and typo tolerance; the 1,000-candidate budget per root is unchanged, but candidates are ranked instead of scan-ordered.
+
+Reproduce:
+
+```sh
+cargo build --release -p launcher --example search_smoke
+for q in report screenshot main pdf a ""; do
+  ./target/release/examples/search_smoke --backend fd --runs 21 "$q" /Users/srirajkavin
+  ./target/release/examples/search_smoke --backend fsearch --runs 21 "$q" /Users/srirajkavin
+done
+# first run, saved index absent:
+rm -rf /tmp/maccer-fsearch-fresh
+./target/release/examples/search_smoke --backend fsearch --index /tmp/maccer-fsearch-fresh --runs 1 report /Users/srirajkavin
+```
+
+### Right-file-first quality
+
+`vendor/fsearch/examples/quality.py` generated 1,939 queries over the 326 tracked files in this repository; `search_smoke --quality` ran both backends with the same 50-result limit. Release build, top-1/top-5/MRR:
+
+| Query kind | n | fd top-1 | fd top-5 | fd MRR | fsearch top-1 | fsearch top-5 | fsearch MRR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| all | 1,939 | 73.7% | 80.2% | 0.767 | **89.9%** | **97.4%** | **0.932** |
+| exact | 120 | 97.5% | 100% | 0.988 | **100%** | 100% | **1.000** |
+| one typo, last letter | 120 | 27.5% | 30.8% | 0.291 | **76.7%** | **90.8%** | **0.833** |
+| two typos | 83 | 15.7% | 18.1% | 0.169 | **92.8%** | **95.2%** | **0.938** |
+| typo in the folder | 77 | 42.9% | 44.2% | 0.435 | **92.2%** | **100%** | **0.961** |
+
+```sh
+python3 vendor/fsearch/examples/quality.py gen /Users/srirajkavin/Documents/maccer 120 /tmp/maccer-queries.json
+./target/release/examples/search_smoke --backend fd --quality /tmp/maccer-queries.json /Users/srirajkavin/Documents/maccer
+./target/release/examples/search_smoke --backend fsearch --quality /tmp/maccer-queries.json /Users/srirajkavin/Documents/maccer
+```
+
+The quality corpus is repo-scoped, where fd's 416-entry index is tiny (quality-query p50 0.12 ms vs fsearch 1.76 ms). The home-root table above is the latency comparison that matters for the launcher's default scope.
+
+### Additional proof
+
+- **Index ceiling:** `./target/release/examples/search_smoke --backend fd --runs 1 report /` exits with `fd index exceeds 64 MiB; narrow files.search_dirs or use fd ignore rules`. The fsearch backend answers the same `/` query in 2.76 ms p50 (50 results). The name index is 113 MiB for 2,871,838 entries; there is no stdout cap or ~470k-path limit. The practical ceiling is disk/memory and fsearch's `u32` entry indices.
+- **Disk and legacy cache:** before deletion, `du -sh ~/Library/Caches/maccer/files.sqlite3` was 72M and `select count(*) from files` returned 191,597 (152,423 files + 39,174 dirs, average path 141.7 bytes). The fsearch directory is 152M (`index.bin` 113M, `content/` 39M) with 2,871,838 entries. The SQLite cache is removed after the fsearch index reports ready; it is not kept as a fallback, because `FileProvider` no longer constructs `FdIndex`.
+- **Parity:** in-process `Engine` and the daemon's `fsearch stdio` returned the same 10/10 top paths for `report in:/Users/srirajkavin`:
+
+```sh
+./target/release/examples/search_smoke --backend fsearch --runs 1 report /Users/srirajkavin | grep candidate_top
+printf '{"q":"report in:/Users/srirajkavin","limit":10}\n' | fsearch stdio
+```
+
+- **Full Disk Access:** `fsearch::has_full_disk_access()` is true on this machine and `search_smoke` prints `full_disk_access=true`; `maccer --check` reports no skipped-folder warning. A scoped search in the protected Safari folder returns `~/Library/Safari/History.db` and its companions, so the index really contains the consent-gated data. Without access, `Options.skip` includes fsearch's gated folders, the provider reports `Full Disk Access is off (N folders skipped) ...`, and `--check` prints the same warning. The skipped count excludes configured `exclude_paths`.
+- **Open identity:** `open_uses_the_canonical_path_the_row_reported` searches a real canonical temp path, reads the path from `row.payload["path"]`, and asserts that activating `open` sends that exact path to the platform. Previews, drag and copy continue to use the same `file:{path}` identity.
+- **Tests:** all `macos::fsearch_index`, `providers::files`, pre-ranked-ranking, search-input and `--test large_candidate_history` (20,000 items) tests pass. `cargo fmt --all -- --check`, `cargo clippy -p launcher --all-targets --no-deps -- -D warnings`, and `target/debug/maccer --check` are clean. The full suite still shows pre-existing FSEvents/GPUI timing failures (the old fd watcher, the application watcher, and two service-theme palette tests); the same tests fail or flake on the unchanged `HEAD` after `git stash -u`, and are unrelated to file search.

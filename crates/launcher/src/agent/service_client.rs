@@ -641,47 +641,41 @@ fn run(
                             );
                             continue;
                         };
-                        let found = snapshot
+                        // A scope command is not a row: it is authorized for
+                        // the whole view and carries its own reference, so its
+                        // absence from the sections is not staleness.
+                        let row = snapshot
                             .sections
                             .iter()
                             .flat_map(|section| &section.items)
                             .find(|item| item.provider_id == provider && item.id == id);
-                        let Some(item) = found else {
-                            event_if_current(
-                                &events,
-                                &destroyed,
-                                &latest,
-                                request,
-                                "selected result is stale".into(),
-                            );
-                            continue;
-                        };
-                        // A scope command is authorized for the whole view rather
-                        // than for a row, so it carries its own reference.
-                        let action_ref = item
-                            .actions
-                            .iter()
-                            .find(|entry| entry.id == action)
-                            .map(|descriptor| descriptor.action_ref.clone())
-                            .or_else(|| {
-                                snapshot
+                        let scope_command = snapshot.scope_actions.iter().find(|entry| {
+                            entry.provider_id == provider
+                                && entry.id == id
+                                && entry.action_id == action
+                        });
+                        let action_ref = row
+                            .and_then(|item| {
+                                item.actions
+                                    .iter()
+                                    .find(|entry| entry.id == action)
+                                    .map(|descriptor| descriptor.action_ref.clone())
+                            })
+                            .or_else(|| scope_command.map(|entry| entry.action_ref.clone()));
+                        let Some(action_ref) = action_ref else {
+                            // The subject existed but the action is not one it
+                            // published; only a missing subject is a stale one.
+                            let known_subject = row.is_some()
+                                || snapshot
                                     .scope_actions
                                     .iter()
-                                    .find(|entry| {
-                                        entry.provider_id == provider
-                                            && entry.id == id
-                                            && entry.action_id == action
-                                    })
-                                    .map(|entry| entry.action_ref.clone())
-                            });
-                        let Some(action_ref) = action_ref else {
-                            event_if_current(
-                                &events,
-                                &destroyed,
-                                &latest,
-                                request,
-                                "unsupported action".into(),
-                            );
+                                    .any(|entry| entry.provider_id == provider && entry.id == id);
+                            let message = if known_subject {
+                                "unsupported action"
+                            } else {
+                                "selected result is stale"
+                            };
+                            event_if_current(&events, &destroyed, &latest, request, message.into());
                             continue;
                         };
                         let focus_transferred =

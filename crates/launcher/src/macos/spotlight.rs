@@ -62,6 +62,16 @@ pub trait FileSearch: Send + Sync {
     fn is_indexed(&self) -> bool {
         false
     }
+    /// True when `search` already ranked its paths and `hit_score` carries the
+    /// score. The provider then keeps that score instead of re-scoring with
+    /// nucleo, so typo tolerance and index priors survive the hand-off.
+    fn pre_ranked(&self) -> bool {
+        false
+    }
+    /// The backend's score for a path returned by the latest `search` calls.
+    fn hit_score(&self, _path: &Path) -> Option<f64> {
+        None
+    }
     fn refresh_index(&self, _token: &CancellationToken) -> Result<()> {
         bail!("this file backend does not support reindexing")
     }

@@ -79,7 +79,10 @@ fn run(args: Args) -> Result<()> {
         return Ok(());
     }
     if config.files.use_zoxide || config.files.use_fzf {
-        tracing::warn!("files.use_zoxide/use_fzf are ignored; the files provider now uses fd");
+        tracing::warn!("files.use_zoxide/use_fzf are ignored; the files provider now uses fsearch");
+    }
+    if !config.files.watch {
+        tracing::warn!("files.watch is ignored; fsearch follows filesystem changes live");
     }
     let app_roots = config.apps.search_paths()?;
     if args.check {
@@ -95,10 +98,31 @@ fn run(args: Args) -> Result<()> {
         println!("applications indexed: {}", applications.len());
         println!("hotkey: {}", config.launcher.hotkey);
         if config.providers.files.enabled {
-            println!(
-                "files backend: fd ({})",
-                launcher_agent::macos::fd_index::FdIndex::executable()?.display()
-            );
+            let home = dirs::home_dir().context("finding home directory for file search")?;
+            let report = launcher_agent::macos::fsearch_index::FsearchIndex::check(
+                &config.files.fsearch_config(&home)?,
+            )?;
+            println!("files backend: fsearch ({})", report.index_dir.display());
+            if report.index_present {
+                println!(
+                    "files index: {} entries, {:.1} MiB{}",
+                    report.entries,
+                    report.index_bytes as f64 / (1024.0 * 1024.0),
+                    match report.owner {
+                        Some(true) => " (owned by another fsearch/maccer process)",
+                        Some(false) => " (this process would own it)",
+                        None => "",
+                    }
+                );
+            } else {
+                println!("files index: not built yet; the first launch crawls the whole disk");
+            }
+            if !report.full_disk_access {
+                println!(
+                    "files Full Disk Access: off — {} protected/denied folders are skipped",
+                    report.skipped
+                );
+            }
         }
         return Ok(());
     }
@@ -131,7 +155,10 @@ fn run(args: Args) -> Result<()> {
     };
     registry.register(apps, config.providers.apps.clone())?;
     registry.register(
-        Arc::new(CalculatorProvider::new(platform.clone())),
+        Arc::new(CalculatorProvider::with_cached_rates(
+            platform.clone(),
+            &config.currency,
+        )),
         config.providers.calculator.clone(),
     )?;
     registry.register(
@@ -143,22 +170,27 @@ fn run(args: Args) -> Result<()> {
         config.providers.web.clone(),
     )?;
     if config.providers.files.enabled {
+        let home = dirs::home_dir().context("finding home directory for file scope")?;
         let cache = dirs::cache_dir()
             .context("finding files cache directory")?
             .join("maccer/files.sqlite3");
-        let mut files_config = config.files.fd_config()?;
-        // Internal SQLite/WAL writes must not feed back into live indexing.
+        let mut files_config = config.files.fsearch_config(&home)?;
+        // The fd database and launcher history must not feed back into live
+        // indexing. fsearch also skips its own data directory internally.
         if let Some(parent) = history_file.parent() {
             files_config.excluded.push(parent.to_path_buf());
         }
-        let index = launcher_agent::macos::fd_index::FdIndex::open(files_config, &cache)?;
-        index.start();
+        if let Some(parent) = cache.parent() {
+            files_config.excluded.push(parent.to_path_buf());
+        }
+        files_config.legacy_cache = Some(cache);
+        let index = launcher_agent::macos::fsearch_index::FsearchIndex::open(files_config)?;
         registry.register(
             Arc::new(
                 launcher_agent::providers::files::FileProvider::new(
                     index,
                     Arc::new(NativePlatform),
-                    dirs::home_dir().context("finding home directory for file scope")?,
+                    home,
                 )
                 .with_roots(config.files.expanded_roots()?)
                 .with_ignored_previews(config.files.expanded_ignored_previews()?)

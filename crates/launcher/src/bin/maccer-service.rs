@@ -40,7 +40,7 @@ fn main() -> Result<()> {
             "--frontend-path" => take_path(&mut frontend_path, &mut args, "--frontend-path")?,
             "--help" | "-h" => {
                 println!(
-                    "usage: maccer-service (--fixture | --apps) --socket ABSOLUTE_PATH [--config PATH] [--history PATH] [--frontend gpui|pill --frontend-path PATH]\n\nThe socket parent must be an existing private directory. Fixture mode has no native or desktop side effects.\n--apps enables configured applications, themes, web search, text clipboard capture and theme state. --config/--history require --apps.\nOptional --frontend selects the frontend opened by the backend-owned configured global hotkey; --frontend-path is its executable or .app path. Alternatively configure [service.frontend] in config. No frontend or hotkey is enabled unless selected."
+                    "usage: maccer-service (--fixture | --apps) --socket ABSOLUTE_PATH [--config PATH] [--history PATH] [--frontend gpui|pill --frontend-path PATH]\n\nThe socket parent must be an existing private directory. Fixture mode has no native or desktop side effects.\n--apps enables configured applications, the calculator with units and currencies, files, themes, web search, text clipboard capture and theme state. --config/--history require --apps.\nOptional --frontend selects the frontend opened by the backend-owned configured global hotkey; --frontend-path is its executable or .app path. Alternatively configure [service.frontend] in config. No frontend or hotkey is enabled unless selected."
                 );
                 return Ok(());
             }
@@ -158,10 +158,10 @@ fn live_apps(
     use launcher_agent::macos::{NativePlatform, discover_in};
     use launcher_agent::providers::apps::ApplicationProvider;
     use launcher_agent::service::{
-        ApplicationServiceProvider, AssetStore, ClipboardMonitor, ClipboardServiceProvider,
-        NativeIconResolver, ServiceProvider, ThemeApply, ThemeCatalog, ThemeInstall,
-        ThemeServiceProvider, ThemerState, WallpaperApply, WallpaperLocation,
-        WallpaperServiceProvider, WebServiceProvider,
+        ApplicationServiceProvider, AssetStore, CalculatorServiceProvider, ClipboardMonitor,
+        ClipboardServiceProvider, FilesServiceProvider, NativeIconResolver, ServiceProvider,
+        ThemeApply, ThemeCatalog, ThemeInstall, ThemeServiceProvider, ThemerState, WallpaperApply,
+        WallpaperLocation, WallpaperServiceProvider, WebServiceProvider,
     };
     let explicit = config.is_some();
     let config_file = match config {
@@ -257,6 +257,16 @@ fn live_apps(
         _ => ThemeServiceProvider::new(ThemeCatalog::from_palettes(Vec::new())?),
     };
     let assets = AssetStore::new(Arc::new(NativeIconResolver));
+    // The calculator answers conversions with the cached ECB table and only
+    // fetches it lazily, from search, never on the request path.
+    let calculator = if config.providers.calculator.enabled {
+        launcher_agent::providers::calculator::CalculatorProvider::with_cached_rates(
+            platform.clone(),
+            &config.currency,
+        )
+    } else {
+        launcher_agent::providers::calculator::CalculatorProvider::new(platform.clone())
+    };
     let wallpapers = if config.providers.wallpapers.enabled {
         let helper = themer_helper()?;
         let catalog = match theme_catalog {
@@ -276,6 +286,32 @@ fn live_apps(
     } else {
         None
     };
+    let files = if config.providers.files.enabled {
+        let home = dirs::home_dir().context("finding home directory for service file search")?;
+        let cache = dirs::cache_dir()
+            .context("finding service files cache directory")?
+            .join("maccer/files.sqlite3");
+        let mut files_config = config.files.fsearch_config(&home)?;
+        if let Some(parent) = history_file.parent() {
+            files_config.excluded.push(parent.to_path_buf());
+        }
+        if let Some(parent) = cache.parent() {
+            files_config.excluded.push(parent.to_path_buf());
+        }
+        files_config.legacy_cache = Some(cache);
+        let index = launcher_agent::macos::fsearch_index::FsearchIndex::open(files_config)?;
+        let provider =
+            launcher_agent::providers::files::FileProvider::new(index, platform.clone(), home)
+                .with_roots(config.files.expanded_roots()?)
+                .with_ignored_previews(config.files.expanded_ignored_previews()?)
+                .with_history(history.clone());
+        Some(
+            Arc::new(FilesServiceProvider::new(provider, assets.clone()))
+                as Arc<dyn ServiceProvider>,
+        )
+    } else {
+        None
+    };
     let mut registrations: Vec<(
         Arc<dyn ServiceProvider>,
         launcher_agent::core::ProviderConfig,
@@ -284,8 +320,15 @@ fn live_apps(
             Arc::new(ApplicationServiceProvider::new(provider, assets.clone())),
             config.providers.apps,
         ),
+        (
+            Arc::new(CalculatorServiceProvider::new(calculator)),
+            config.providers.calculator,
+        ),
         (Arc::new(themes), config.providers.themes),
     ];
+    if let Some(files) = files {
+        registrations.push((files, config.providers.files));
+    }
     if let Some(wallpapers) = wallpapers {
         registrations.push((Arc::new(wallpapers), config.providers.wallpapers));
     }

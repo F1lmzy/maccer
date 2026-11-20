@@ -355,6 +355,10 @@ impl EntityInputHandler for SearchInput {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        // A selected/marked range can outlive the content it was made for (a
+        // provider menu or query clear replaces the text first). Clamp it
+        // before slicing rather than panicking on a stale byte index.
+        let range = clamp_to_content(&self.content, range);
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -720,6 +724,18 @@ fn utf8_boundary_at_or_after(text: &str, offset: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+fn clamp_to_content(text: &str, range: Range<usize>) -> Range<usize> {
+    let mut start = range.start.min(text.len());
+    let mut end = range.end.min(text.len()).max(start);
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    while end > start && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    start..end
+}
+
 fn range_from_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
     let max = text.encode_utf16().count();
     let start = utf16_to_utf8(text, range.start.min(max));
@@ -756,6 +772,14 @@ fn utf8_to_utf16(text: &str, offset: usize) -> usize {
 mod tests {
     use super::*;
     use unicode_segmentation::UnicodeSegmentation;
+    #[test]
+    fn stale_ranges_clamp_to_the_current_content() {
+        assert_eq!(clamp_to_content("", 9..9), 0..0);
+        assert_eq!(clamp_to_content("abc", 1..9), 1..3);
+        assert_eq!(clamp_to_content("é", 1..1), 0..0);
+        assert_eq!(clamp_to_content("aé", 1..2), 1..1);
+    }
+
     #[test]
     fn utf16_round_trip_handles_astral_and_combining_text() {
         let text = "a🧑🏽‍💻e\u{301}";

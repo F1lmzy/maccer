@@ -20,7 +20,30 @@ pub struct Config {
     pub files: FileSearchConfig,
     pub shell: ShellConfig,
     pub clipboard: ClipboardConfig,
+    pub currency: CurrencyConfig,
     pub service: ServiceConfig,
+}
+
+/// Currency rates behind the calculator's conversions. The table is cached on
+/// disk, so `refresh = false` keeps conversions working from the last copy.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct CurrencyConfig {
+    /// Allow the daily ECB reference rates to be fetched when the cached table
+    /// is older than `max_age_seconds`.
+    pub refresh: bool,
+    pub max_age_seconds: u64,
+}
+
+impl Default for CurrencyConfig {
+    fn default() -> Self {
+        Self {
+            refresh: true,
+            // The ECB publishes once per working day; a 12-hour table is fresh
+            // enough to survive a weekend without refetching on every query.
+            max_age_seconds: 43_200,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -217,6 +240,24 @@ impl FileSearchConfig {
             watch: self.watch,
         })
     }
+    /// fsearch indexes the whole disk once; `search_dirs` become per-query
+    /// `in:` scopes, `exclude_paths` become crawl skips, and regex
+    /// `ignored_dirs` stay result filters because fsearch skips paths, not
+    /// regexes. `watch` is accepted but fsearch is always live.
+    pub fn fsearch_config(
+        &self,
+        home: &Path,
+    ) -> Result<crate::macos::fsearch_index::FsearchConfig> {
+        Ok(crate::macos::fsearch_index::FsearchConfig {
+            roots: self.expanded_roots()?,
+            excluded: self.expanded_excluded_paths()?,
+            ignored_dirs: self.ignored_dirs.clone(),
+            home: home.to_path_buf(),
+            index_dir: crate::macos::fsearch_index::default_index_dir(home),
+            legacy_cache: None,
+            watch: self.watch,
+        })
+    }
     pub fn expanded_ignored_previews(&self) -> Result<Vec<PathBuf>> {
         Self::expand(&self.ignore_previews)
     }
@@ -316,7 +357,9 @@ impl Default for ProvidersConfig {
                 enabled: true,
                 prefix: Some("=".into()),
                 priority: 90,
-                default_search: false,
+                // Conversions answer without a prefix, as they do in Raycast and
+                // Spotlight; the provider returns no rows for anything else.
+                default_search: true,
                 max_results: 1,
             },
             files: ProviderConfig {
@@ -427,6 +470,9 @@ impl Config {
         }
         if self.web.idle_release_seconds > 86_400 {
             bail!("web.idle_release_seconds must be at most 86400 (24 hours)");
+        }
+        if !(3_600..=604_800).contains(&self.currency.max_age_seconds) {
+            bail!("currency.max_age_seconds must be between 3600 (1 hour) and 604800 (7 days)");
         }
         let providers = [
             ("apps", &self.providers.apps),
@@ -583,6 +629,29 @@ mod tests {
         assert!(invalid.validate().is_err());
     }
     #[test]
+    fn fsearch_config_maps_roots_skips_regexes_and_watch() {
+        let config: Config = toml::from_str(
+            "[files]\nsearch_dirs = ['/tmp/a', '/tmp/b']\nexclude_paths = ['/tmp/c']\nignored_dirs = ['/private/']\nwatch = false\n",
+        )
+        .unwrap();
+        let files = config
+            .files
+            .fsearch_config(Path::new("/Users/test"))
+            .unwrap();
+        assert_eq!(
+            files.roots,
+            [PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]
+        );
+        assert_eq!(files.excluded, [PathBuf::from("/tmp/c")]);
+        assert_eq!(files.ignored_dirs, ["/private/"]);
+        assert_eq!(
+            files.index_dir,
+            PathBuf::from("/Users/test/Library/Application Support/FSearch")
+        );
+        assert!(!files.watch);
+    }
+
+    #[test]
     fn optional_file_tools_and_roots_merge_with_defaults() {
         let config: Config = toml::from_str("[files]\nuse_fzf = false\n").unwrap();
         assert_eq!(config.files.roots, vec!["~"]);
@@ -696,6 +765,28 @@ mod tests {
     }
 
     #[test]
+    fn calculator_conversions_are_bounded_and_default_to_a_cached_refresh() {
+        let defaults = Config::default();
+        assert!(defaults.providers.calculator.default_search);
+        assert!(defaults.currency.refresh);
+        assert_eq!(defaults.currency.max_age_seconds, 43_200);
+        defaults.validate().unwrap();
+        let offline: Config = toml::from_str(
+            "[providers.calculator]\ndefault_search = false\nmax_results = 5\n[currency]\nrefresh = false\nmax_age_seconds = 3600\n",
+        )
+        .unwrap();
+        assert!(!offline.providers.calculator.default_search);
+        assert_eq!(offline.providers.calculator.max_results, 5);
+        assert!(!offline.currency.refresh);
+        offline.validate().unwrap();
+        for age in [0, 3_599, 604_801] {
+            let invalid: Config =
+                toml::from_str(&format!("[currency]\nmax_age_seconds = {age}\n")).unwrap();
+            assert!(invalid.validate().is_err(), "{age}");
+        }
+    }
+
+    #[test]
     fn partial_config_inherits_defaults() {
         let config: Config = toml::from_str("[launcher]\nwidth = 720\n").unwrap();
         assert_eq!(config.launcher.width, 720.0);
@@ -777,7 +868,7 @@ mod tests {
         assert!(config.providers.calculator.enabled);
         assert_eq!(config.providers.calculator.priority, 123);
         assert_eq!(config.providers.calculator.prefix.as_deref(), Some("="));
-        assert!(!config.providers.calculator.default_search);
+        assert!(config.providers.calculator.default_search);
         assert_eq!(config.providers.calculator.max_results, 1);
 
         assert!(config.providers.web.enabled);

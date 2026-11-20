@@ -148,7 +148,7 @@ fn wait(mut predicate: impl FnMut() -> bool) {
 }
 
 #[test]
-fn actual_theme_apply_requires_confirmation_executes_once_and_updates_independent_state() {
+fn actual_theme_apply_runs_without_confirmation_executes_once_and_updates_independent_state() {
     let running = Running::start(&format!(
         "printf '%s' \"$4\" > \"${{0%/*}}/state/current.json\"\n{SUCCESS}"
     ));
@@ -156,14 +156,8 @@ fn actual_theme_apply_requires_confirmation_executes_once_and_updates_independen
     let view = open(&mut client);
     let item = &view.sections[0].items[0];
     assert_eq!(item.actions.len(), 1);
-    let prompt = item.actions[0].confirmation.as_ref().unwrap();
-    assert!(prompt.contains("Owned Target") && prompt.contains("wallpaper"));
-    assert_eq!(
-        code(&client.invoke(&params(&view, "consent", false)).unwrap_err()),
-        "CONFIRMATION_REQUIRED"
-    );
-    assert_eq!(running.count(), 0);
-    let request = params(&view, "consent", true);
+    assert_eq!(item.actions[0].confirmation, None);
+    let request = params(&view, "apply", false);
     let result = client.invoke(&request).unwrap();
     assert!(
         serde_json::to_string(&result)
@@ -196,12 +190,7 @@ fn a_theme_apply_that_names_a_wallpaper_sets_it_and_reports_it() {
     let mut client = running.client();
     let view = open(&mut client);
     let item = &view.sections[0].items[0];
-    // The prompt names the wallpaper the apply will set, not just the theme.
-    let prompt = item.actions[0].confirmation.as_ref().unwrap();
-    assert!(
-        prompt.contains("sets the desktop wallpaper to \"Totoro\""),
-        "{prompt}"
-    );
+    assert_eq!(item.actions[0].confirmation, None);
     assert!(matches!(
         &item.data,
         Some(launcher_agent::protocol::DomainData::ThemeSummary { wallpapers, .. })

@@ -353,6 +353,7 @@ fn ranking_uses_fuzzy_match_provider_priority_and_usage() {
         "saf",
         &std::collections::HashMap::from([("apps".to_owned(), 10)]),
         &usage,
+        &Default::default(),
     );
     assert_eq!(items[0].provider, ProviderId("apps".into()));
     assert!(items[0].score > items[1].score);
@@ -367,6 +368,7 @@ fn exact_application_name_outranks_fuzzy_results_and_score_boosts() {
         &mut items,
         "aerospace",
         &std::collections::HashMap::from([("web".to_owned(), 1_000)]),
+        &Default::default(),
         &Default::default(),
     );
     assert_eq!(items[0].id, ItemId("aerospace".into()));
@@ -395,8 +397,38 @@ fn ranking_prefers_recent_use_when_match_and_frequency_tie() {
         item("apps", "recent", "Same match"),
     ];
     let usage = history.snapshot_for(&items).unwrap();
-    crate::core::ranking::rank(&mut items, "match", &Default::default(), &usage);
+    crate::core::ranking::rank(
+        &mut items,
+        "match",
+        &Default::default(),
+        &usage,
+        &Default::default(),
+    );
     assert_eq!(items[0].id, ItemId("recent".into()));
+}
+
+#[test]
+fn pre_ranked_provider_keeps_its_score_and_skips_nucleo_and_history() {
+    let mut items = vec![item("files", "file:/a", "zzz"), item("web", "web", "Match")]
+        .into_iter()
+        .map(|mut item| {
+            item.score = if item.provider.0 == "files" {
+                272.0
+            } else {
+                0.0
+            };
+            item
+        })
+        .collect::<Vec<_>>();
+    crate::core::ranking::rank(
+        &mut items,
+        "nomatch",
+        &std::collections::HashMap::from([("files".to_owned(), 7)]),
+        &Default::default(),
+        &std::collections::HashSet::from(["files".to_owned()]),
+    );
+    assert_eq!(items[0].score, 279.0);
+    assert_eq!(items[1].score, 0.0);
 }
 
 #[test]

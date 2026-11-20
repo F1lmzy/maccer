@@ -155,7 +155,7 @@ fn main() {
 
             match cx.update(|cx| cx.quit()) {
                 Ok(()) => {}
-                Err(error) => fail(error.into()),
+                Err(error) => fail(error),
             }
         })
         .detach();
