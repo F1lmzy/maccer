@@ -1,0 +1,22 @@
+bench = "search"
+package = "launcher"
+# Only files whose behavior the benchmark suite observes. UI and service code
+# are deliberately absent: a change there is invisible to the runner.
+editable = [
+    "crates/launcher/src/core/history.rs",
+    "crates/launcher/src/core/mod.rs",
+    "crates/launcher/src/core/provider.rs",
+    "crates/launcher/src/core/ranking.rs",
+    "crates/launcher/src/core/search.rs",
+    "crates/launcher/src/providers/apps.rs",
+    "crates/launcher/src/providers/calculator/currency.rs",
+    "crates/launcher/src/providers/calculator/mod.rs",
+    "crates/launcher/src/providers/files.rs",
+    "crates/launcher/src/providers/mod.rs",
+]
+primary = "typical"
+protected = ["apps_warm", "calculator", "files_pool", "files_scope", "small_empty"]
+min_speedup = 1.2
+max_regression_pct = 3.0
+max_trials = 12
+rayon_threads = 1

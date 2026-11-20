@@ -13,6 +13,10 @@ crate-type = ["cdylib", "rlib"]
 name = "maccer"
 path = "src/main.rs"
 
+[[bench]]
+name = "search"
+harness = false
+
 [[test]]
 name = "resident_menu"
 harness = false
@@ -62,4 +66,5 @@ block2 = "0.6"
 dispatch2 = "=0.3.1"
 
 [dev-dependencies]
+criterion = "0.5"
 gpui = { workspace = true, features = ["test-support"] }
