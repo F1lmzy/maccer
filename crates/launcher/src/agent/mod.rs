@@ -1772,7 +1772,9 @@ mod tests {
         let search = CString::new(r#"{"op":"search","request":1,"query":"safari"}"#).unwrap();
         assert!(unsafe { maccer_agent_send(agent, search.as_ptr()) }.is_null());
         let first = poll_until(agent, |event| {
-            event["type"] == "results" && event["request"] == 1
+            event["type"] == "results"
+                && event["request"] == 1
+                && event["items"].as_array().is_some_and(|items| !items.is_empty())
         });
         assert_eq!(first["items"][0]["iconSource"], "");
         let icon_event = poll_until(agent, |event| {
@@ -1800,7 +1802,9 @@ mod tests {
         let again = CString::new(r#"{"op":"search","request":3,"query":"safari"}"#).unwrap();
         assert!(unsafe { maccer_agent_send(agent, again.as_ptr()) }.is_null());
         let warm = poll_until(agent, |event| {
-            event["type"] == "results" && event["request"] == 3
+            event["type"] == "results"
+                && event["request"] == 3
+                && event["items"].as_array().is_some_and(|items| !items.is_empty())
         });
         assert_eq!(warm["items"][0]["iconSource"], source);
         unsafe { maccer_agent_destroy(agent) };
