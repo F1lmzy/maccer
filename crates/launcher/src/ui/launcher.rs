@@ -10,10 +10,10 @@ use crate::core::{
 };
 use anyhow::{Context as _, Result};
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, ScrollHandle,
-    ScrollStrategy, Subscription, UniformListScrollHandle, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div, prelude::*, px, size,
-    uniform_list,
+    Animation, AnimationExt, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding,
+    PathBuilder, Point, Render, ScrollHandle, ScrollStrategy, Subscription,
+    UniformListScrollHandle, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, actions, canvas, div, prelude::*, px, size, uniform_list,
 };
 
 use crate::ui::{
@@ -115,6 +115,11 @@ const MAX_SERVICE_ICON_CACHE: usize = 256;
 const PREVIEW_WIDTH: f32 = 280.;
 const FOOTER_HEIGHT: f32 = 22.;
 const MAX_WINDOW_HEIGHT: f32 = 400.;
+/// The in-flight action loader: a 12pt arc with the caret's stroke weight,
+/// turning once per second. Linear, so the loop seam lands on itself.
+const SPINNER_SIZE: f32 = 12.;
+const SPINNER_STROKE: f32 = 1.5;
+const SPINNER_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 /// The launcher grows while the native web preview covers the body.
 const WEB_PREVIEW_HEIGHT: f32 = 560.;
 /// Delay between asking the paste target to activate and sending Command-V.
@@ -238,6 +243,12 @@ pub struct Launcher {
     action_item: Option<Item>,
     activation_serial: u64,
     activation_in_flight: Option<u64>,
+    /// The (provider, item id, action id) the in-flight activation was
+    /// launched from. The row that owns the wait carries the spinner, so
+    /// a slow action reads as its own row working, not as a foreign
+    /// panel. activation_in_flight stays the single source of truth for
+    /// whether the view is still waiting; the anchor is dropped with it.
+    activation_anchor: Option<(String, String, String)>,
     activation_cancellation: Option<CancellationToken>,
     search_cancellation: Option<CancellationToken>,
     error: Option<String>,
@@ -398,6 +409,7 @@ fn open_launcher_backend(
                     action_item: None,
                     activation_serial: 0,
                     activation_in_flight: None,
+                    activation_anchor: None,
                     activation_cancellation: None,
                     search_cancellation: None,
                     error: None,
@@ -2670,9 +2682,17 @@ impl Launcher {
         if let Some(service) = &mut self.service
             && service.pending_confirmation.is_some()
         {
+            let staged = service.pending_confirmation.as_ref().map(|staged| {
+                (
+                    staged.provider.clone(),
+                    staged.id.clone(),
+                    staged.action.id.0.clone(),
+                )
+            });
             match service.confirm() {
                 Ok(request) => {
                     self.activation_in_flight = Some(request);
+                    self.activation_anchor = staged;
                     self.error = None;
                 }
                 Err(error) => self.error = Some(error),
@@ -2836,6 +2856,11 @@ impl Launcher {
             match service.activate(&item, &action, input) {
                 Ok(Some(request)) => {
                     self.activation_in_flight = Some(request);
+                    self.activation_anchor = Some((
+                        item.provider.0.clone(),
+                        item.id.0.clone(),
+                        action.id.0.clone(),
+                    ));
                     self.error = None;
                 }
                 // A provider-published prompt was staged. No operation is sent
@@ -2856,6 +2881,11 @@ impl Launcher {
         self.activation_serial = self.activation_serial.wrapping_add(1);
         let activation_serial = self.activation_serial;
         self.activation_in_flight = Some(activation_serial);
+        self.activation_anchor = Some((
+            item.provider.0.clone(),
+            item.id.0.clone(),
+            action.id.0.clone(),
+        ));
         let cancellation = CancellationToken::default();
         self.activation_cancellation = Some(cancellation.clone());
         self.error = None;
@@ -2897,6 +2927,7 @@ impl Launcher {
                     return;
                 }
                 this.activation_in_flight = None;
+                this.activation_anchor = None;
                 this.activation_cancellation = None;
                 match result {
                     Ok(outcome) => this.apply_action_outcome(outcome, cx),
@@ -2919,6 +2950,12 @@ impl Focusable for Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The anchor only matters while the view is waiting: every path that
+        // ends the wait clears activation_in_flight and repaints, so the row
+        // spinner goes with it on the next frame.
+        if self.activation_in_flight.is_none() {
+            self.activation_anchor = None;
+        }
         self.refresh_preview(cx);
         for image in self.preview_images.take_evicted() {
             cx.drop_image(image, Some(window));
@@ -3283,6 +3320,7 @@ impl Render for Launcher {
                             .child(error.clone()),
                     );
                 }
+                let running_action = self.activation_anchor.clone();
                 for (index, entry) in actions
                     .iter()
                     .enumerate()
@@ -3290,6 +3328,12 @@ impl Render for Launcher {
                     .take(crate::ui::state::MAX_VISIBLE_RESULTS)
                 {
                     let selected = index == action_index;
+                    let running = running_action.as_ref().is_some_and(|(p, id, action)| {
+                        *p == entry.item.provider.0
+                            && *id == entry.item.id.0
+                            && *action == entry.action.id.0
+                    });
+                    let spin_color = theme.muted;
                     root = root.child(
                         div()
                             .debug_selector(|| format!("action-{index}"))
@@ -3321,7 +3365,25 @@ impl Render for Launcher {
                                     .rounded_full()
                                     .bg(theme.accent)
                             }))
-                            .child(entry.action.title.clone()),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(entry.action.title.clone()),
+                            )
+                            .children(running.then(|| {
+                                div()
+                                    .debug_selector(|| "action-running".into())
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(running_spinner(0., spin_color).with_animation(
+                                        "row-running-spinner",
+                                        Animation::new(SPINNER_PERIOD).repeat(),
+                                        move |_, delta| running_spinner(delta, spin_color),
+                                    ))
+                            })),
                     );
                 }
             } else if items.is_empty() {
@@ -3380,6 +3442,7 @@ impl Render for Launcher {
                     visible_result_count(items.len()).max(if self.has_preview() { 5 } else { 1 });
                 let row_theme = theme.clone();
                 let selected_for_rows = selected.clone();
+                let running_for_rows = self.activation_anchor.clone();
                 let rows_view = cx.entity().downgrade();
                 // Render-ready BGRA images bypass GPUI's encoded-image decoder.
                 let generation = self.state.generation;
@@ -3422,6 +3485,9 @@ impl Render for Launcher {
                             let is_selected = selected_for_rows
                                 .as_ref()
                                 .is_some_and(|(p, id)| p == &item.provider.0 && id == &item.id.0);
+                            let is_running = running_for_rows.as_ref().is_some_and(|(p, id, _)| {
+                                p == &item.provider.0 && id == &item.id.0
+                            });
                             let view = rows_view.clone();
                             let item_for_click = item.clone();
                             let image = service_icon_sources
@@ -3437,7 +3503,10 @@ impl Render for Launcher {
                             div()
                                 .w_full()
                                 .px_2()
-                                .child(result_row(item, is_selected, &row_theme, image).h_full())
+                                .child(
+                                    result_row(item, is_selected, is_running, &row_theme, image)
+                                        .h_full(),
+                                )
                                 .h(px(ROW_HEIGHT))
                                 .id(("result-row", index))
                                 .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
@@ -3561,6 +3630,44 @@ fn web_search_url(item: &Item, primary: bool) -> Option<String> {
     primary.then(|| web_link_url(item)).flatten()
 }
 
+/// One frame of the running-row spinner: a stroked circle with a quarter gap,
+/// turned `delta` of a full revolution. GPUI's animation element drives the
+/// repaints, so the loop owns no timer and stops with the row that draws it.
+fn running_spinner(delta: f32, color: gpui::Hsla) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let half = f32::from(bounds.size.height).min(f32::from(bounds.size.width)) * 0.5;
+            let radius = half - SPINNER_STROKE;
+            if radius <= 0. {
+                return;
+            }
+            let (cx, cy) = (f32::from(center.x), f32::from(center.y));
+            let on_circle = |angle: f32| {
+                Point::new(px(cx + radius * angle.cos()), px(cy + radius * angle.sin()))
+            };
+            // Three quarters of the ring: the gap is what makes a turning
+            // circle read as a spinner rather than a hoop.
+            let start = delta * std::f32::consts::TAU;
+            let span = 0.75 * std::f32::consts::TAU;
+            let mut path = PathBuilder::stroke(px(SPINNER_STROKE));
+            path.move_to(on_circle(start));
+            path.arc_to(
+                Point::new(px(radius), px(radius)),
+                px(0.),
+                span > std::f32::consts::PI,
+                true,
+                on_circle(start + span),
+            );
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(SPINNER_SIZE))
+}
+
 /// Piecewise-linear lookup across the three strip slots, clamped at the last.
 /// A provider's own short glyph for an item, when it published one. Used where
 /// a row has no image to draw and its name would be the wrong label.
@@ -3598,6 +3705,7 @@ fn provider_label(provider: &str) -> Option<String> {
 fn result_row(
     item: &Item,
     selected: bool,
+    running: bool,
     theme: &crate::ui::theme::Theme,
     image: Option<Arc<gpui::RenderImage>>,
 ) -> gpui::Div {
@@ -3764,6 +3872,21 @@ fn result_row(
                         .child(secondary)
                 })),
         )
+        // The row that launched the in-flight action carries the spinner
+        // inside its own box, so the wait reads as this row working.
+        .children(running.then(|| {
+            let spin_color = theme.muted;
+            div()
+                .debug_selector(|| format!("suggestion-running-{}", item.id.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .child(running_spinner(0., spin_color).with_animation(
+                    "row-running-spinner",
+                    Animation::new(SPINNER_PERIOD).repeat(),
+                    move |_, delta| running_spinner(delta, spin_color),
+                ))
+        }))
 }
 
 #[cfg(test)]
@@ -5740,6 +5863,141 @@ mod tests {
         }
     }
 
+    /// A latch a test opens when a service activation may finish. The wait is
+    /// bounded, so a failing test never leaves the service worker joined
+    /// forever on a gate nobody opens.
+    #[derive(Clone, Default)]
+    struct Gate(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+    impl Gate {
+        fn open(&self) {
+            let (lock, signal) = &*self.0;
+            let mut ready = lock.lock().unwrap();
+            *ready = true;
+            signal.notify_all();
+        }
+        fn wait(&self) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let (lock, signal) = &*self.0;
+            let mut ready = lock.lock().unwrap();
+            while !*ready {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                let (guard, timeout) = signal
+                    .wait_timeout(ready, std::time::Duration::from_millis(200))
+                    .unwrap();
+                ready = guard;
+                if timeout.timed_out() && std::time::Instant::now() >= deadline {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// One row whose activation blocks on a gate, so a test can draw the
+    /// launcher while a service action is in flight. Its reply is the same
+    /// refresh a theme install ends with.
+    struct SlowProvider {
+        gate: Gate,
+    }
+    impl Provider for SlowProvider {
+        fn id(&self) -> ProviderId {
+            ProviderId("slow".into())
+        }
+        fn name(&self) -> &str {
+            "Slow"
+        }
+        fn search(&self, _: &SearchQuery, _: &SearchContext) -> Result<Vec<Item>> {
+            Ok(vec![Item {
+                id: ItemId("slow:one".into()),
+                provider: ProviderId("slow".into()),
+                title: "Slow action".into(),
+                subtitle: Some("gated".into()),
+                keywords: vec![],
+                icon: None,
+                score: 0.,
+                payload: serde_json::Value::Null,
+            }])
+        }
+        fn actions(&self, _: &Item) -> Vec<Action> {
+            vec![Action {
+                id: ActionId("run".into()),
+                title: "Run slowly".into(),
+            }]
+        }
+        fn activate(&self, _: &Item, _: &Action) -> Result<ActionOutcome> {
+            self.gate.wait();
+            Ok(ActionOutcome::RefreshSearch)
+        }
+    }
+    impl crate::service::ServiceProvider for SlowProvider {
+        fn description(&self) -> &str {
+            "One action that takes as long as the test says"
+        }
+        fn kind(&self) -> &str {
+            "slow"
+        }
+        fn presentation(&self, _: &Item) -> crate::service::ItemPresentation {
+            crate::service::ItemPresentation {
+                kind: "slow".into(),
+                icon: None,
+                content: vec![],
+                data: None,
+            }
+        }
+    }
+
+    fn slow_service(gate: Gate) -> FixtureService {
+        let provider: Arc<dyn crate::service::ServiceProvider> = Arc::new(SlowProvider { gate });
+        let service = crate::service::Service::new(
+            vec![(provider, crate::core::ProviderConfig::default())],
+            Arc::new(HistoryStore::in_memory().unwrap()),
+        )
+        .unwrap();
+        FixtureService::with_service(service)
+    }
+
+    fn open_slow(cx: &mut TestAppContext, server: &FixtureService) -> WindowHandle<Launcher> {
+        let window = open_service(cx, &server.socket());
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, cx| {
+                    launcher.show(window, cx);
+                    launcher.replace_query("slow".into(), cx);
+                    launcher.start_search(cx);
+                })
+                .unwrap()
+        });
+        poll_service_until(cx, &window, "slow row", |launcher| {
+            !launcher.state.searching
+                && launcher
+                    .state
+                    .items
+                    .iter()
+                    .any(|item| item.id.0 == "slow:one")
+        });
+        window
+    }
+
+    fn draw_slow_launcher(
+        window: WindowHandle<Launcher>,
+        cx: &mut TestAppContext,
+    ) -> (VisualTestContext, gpui::Bounds<gpui::Pixels>) {
+        let bounds = cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
+        let view = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(*window, cx);
+        visual.simulate_resize(bounds.size);
+        visual.draw(
+            point(px(0.), px(0.)),
+            size(
+                AvailableSpace::Definite(bounds.size.width),
+                AvailableSpace::Definite(bounds.size.height),
+            ),
+            |_, _| view.clone().into_any_element(),
+        );
+        (visual, bounds)
+    }
+
     fn option_service(activated: Recorded) -> FixtureService {
         let provider: Arc<dyn crate::service::ServiceProvider> =
             Arc::new(OptionProvider { activated });
@@ -6438,6 +6696,119 @@ mod tests {
         assert!(submit.bottom() <= dialog.bottom() + px(1.));
         // Both choices are on screen, so a picker never has to guess.
         assert_eq!(first.size.height, second.size.height);
+    }
+
+    #[gpui::test]
+    fn the_running_row_spins_inside_its_box_until_the_reply_lands(cx: &mut TestAppContext) {
+        let gate = Gate::default();
+        let server = slow_service(gate.clone());
+        let window = open_slow(cx, &server);
+
+        // Baseline height: one row, no error.
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, _| launcher.resize_window(window))
+                .unwrap()
+        });
+        let before = cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
+
+        // Return on the row sends the action. The service holds its reply at
+        // the gate, so the launcher is drawn mid-download.
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, cx| {
+                    let item = launcher
+                        .state
+                        .items
+                        .iter()
+                        .find(|item| item.id.0 == "slow:one")
+                        .unwrap()
+                        .clone();
+                    launcher
+                        .state
+                        .selection
+                        .reconcile(std::slice::from_ref(&item));
+                    launcher.refresh_actions();
+                    launcher.activate(item, launcher.actions[0].action.clone(), cx);
+                    assert!(launcher.activation_in_flight.is_some());
+                    assert_eq!(
+                        launcher.activation_anchor,
+                        Some(("slow".into(), "slow:one".into(), "run".into()))
+                    );
+                    launcher.resize_window(window);
+                })
+                .unwrap()
+        });
+        let during = cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
+        assert_eq!(
+            during.size.height, before.size.height,
+            "the running row reserves no extra window height"
+        );
+
+        // The spinner is painted inside the row that launched the action.
+        let (mut visual, drawn) = draw_slow_launcher(window, cx);
+        assert_eq!(drawn.size.height, during.size.height);
+        let row = visual.debug_bounds("suggestion-slow:one").expect("the row");
+        let spinner = visual
+            .debug_bounds("suggestion-running-slow:one")
+            .expect("the running row carries the spinner");
+        assert!(
+            spinner.left() >= row.left(),
+            "spinner is inside the row box"
+        );
+        assert!(
+            spinner.right() <= row.right(),
+            "spinner is inside the row box"
+        );
+        assert!(spinner.top() >= row.top(), "spinner is inside the row box");
+        assert!(
+            spinner.bottom() <= row.bottom(),
+            "spinner is inside the row box"
+        );
+
+        // The reply lands: the refresh replaces the query, the wait ends and
+        // the row stops carrying the spinner.
+        gate.open();
+        poll_service_until(cx, &window, "action reply", |launcher| {
+            launcher.activation_in_flight.is_none() && !launcher.state.searching
+        });
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, _| launcher.resize_window(window))
+                .unwrap()
+        });
+        let after = cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
+        assert_eq!(
+            after.size.height, before.size.height,
+            "the window never changed height while the action ran"
+        );
+
+        // A settled view paints no running row: a second window on the same
+        // service is drawn once, after the reply, and its first frame has
+        // nothing running in it.
+        let second = open_service(cx, &server.socket());
+        cx.update(|cx| {
+            second
+                .update(cx, |launcher, window, cx| {
+                    launcher.show(window, cx);
+                    launcher.replace_query("slow".into(), cx);
+                    launcher.start_search(cx);
+                })
+                .unwrap()
+        });
+        poll_service_until(cx, &second, "second window's row", |launcher| {
+            !launcher.state.searching
+                && launcher
+                    .state
+                    .items
+                    .iter()
+                    .any(|item| item.id.0 == "slow:one")
+        });
+        let (mut visual, _) = draw_slow_launcher(second, cx);
+        assert!(
+            visual.debug_bounds("suggestion-running-slow:one").is_none(),
+            "an idle row carries no spinner"
+        );
     }
 
     #[gpui::test]

@@ -24,7 +24,9 @@ that exists in only one of them is a bug.
   all. Never an icon that repeats the row's first letter.
 - A row is 44pt tall. A window is `84 + rows × 44` tall. The footer is always there and always
   says which keys work.
-- Nothing glows, nothing pulses except the caret, nothing moves more than a few pixels.
+- Nothing glows, nothing pulses except the caret, nothing moves more than a few pixels. The
+  one other moving thing is the running-action arc: 12px at the right edge of the row that
+  launched the action, turning once a second only while a reply is owed.
 
 ---
 
@@ -152,6 +154,7 @@ card can be read straight into the Rust renderer.
 | preview | fills list | 12 / 16 | 280 wide, `border-left`, clips, never grows |
 | footer | 22 | 0 / 16 | 10px, count right, tabular |
 | confirm | 87 | 8 | margin 8, radius 8, fill `selection` |
+| running row | — | — | the launched row carries a 12px arc at stroke 1.5, trailing inside its box |
 | output | 240 body | 12 | radius 8, fill `panel`, window 364 |
 | gallery card | auto | 16 | radius 16, caption 12 below |
 
@@ -171,7 +174,8 @@ two sizes (wallpapers 984 × 334, themes 760 × 284), the frame ladder (320/190/
 
 ## 7. Motion
 
-- The caret blinks (1.06s). That is the only loop.
+- The caret blinks (1.06s); the running-action arc turns (1s) while a reply is owed.
+  Those are the only loops, and the arc stops with the row that draws it.
 - Hover and press change colour or a surface step; they do not scale, lift or glow.
 - One easing curve, `cubic-bezier(0.22, 1, 0.36, 1)`; 140ms feedback, 200ms enter.
 - Animate colour, background, border, opacity, transform. Never width, height, top, left.

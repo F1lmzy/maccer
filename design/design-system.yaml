@@ -181,6 +181,16 @@ components:
     message: { size: 12, line: 17, max_height: 128 }
     actions: { size: 10, line: 14, gap: 12, color: muted }
 
+  running_row:                           # a sent action this view is waiting on
+    spinner:
+      size: 12
+      stroke: 1.5                        # the caret's weight
+      arc: "270° of the ring; the quarter gap makes it read as a spinner"
+      color: muted
+      period: 1s                         # linear, so the loop seam lands on itself
+    position: "trailing, inside the box of the row that launched the action — results rows and ⌘K action rows alike"
+    window_height: "unchanged; the row carries the wait, no reservation is made"
+
   output:
     head: { height: 24, padding: [0, 16], size: 11, color: muted }
     body:
@@ -267,6 +277,7 @@ states:
     - { card: "Actions · Clipboard", size: [480, 304] }
     - { card: "Actions · Shell", size: [480, 216] }
     - { card: "Actions · Themes", size: [480, 128] }
+    - { card: "Actions · Themes, install running", size: [480, 216], rows: "the running action's own row carries the arc" }
     - { card: "Actions · Wallpapers", size: [480, 128] }
   output:
     - { card: "Output · success", size: [480, 364] }
@@ -311,7 +322,7 @@ motion:
   durations: { feedback: 140, enter: 200, layout: 320 }
   animate: [color, background, border-color, opacity, transform]
   never_animate: [width, height, top, left, margin, blur]
-  loops_allowed: [caret blink]     # the search field is focused; nothing else loops
+  loops_allowed: [caret blink, in-flight spinner]     # the caret is focused; the spinner says a reply is still owed
   banned: [hover:scale, transition-all, springs, pulse, ping, parallax]
 
 

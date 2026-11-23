@@ -334,6 +334,30 @@ section { margin: 0 0 56px; }
 }
 .confirm .acts .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* ── action running ───────────────────────────────────────────────────── */
+
+/* the row that launched the in-flight action carries the arc at its right
+   edge, inside its own box; every other row is untouched */
+.row .lbl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row .spin { flex: none; }
+.spin {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0 25%, var(--muted) 25% 100%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
+  animation: spin-turn 1s linear infinite;
+}
+@keyframes spin-turn { to { transform: rotate(1turn); } }
+
 /* ── output screen ────────────────────────────────────────────────────── */
 
 .out-head {
@@ -673,6 +697,7 @@ section { margin: 0 0 56px; }
                   <div class="title">Run: npm run build</div>
                   <div class="sub">Explicit shell command · 30s timeout</div>
                 </div>
+                <span class="spin"></span>
               </div>
               <div class="row">
                 <span class="ico glyph">›</span>
@@ -1357,7 +1382,9 @@ priority = 80</div>
     <h2>Action menus · ⌘K</h2>
     <p>Same 44pt rows, no icons. Unselected actions go muted so the highlighted one carries the
        weight. Six visible at a time — the Files menu has seven and scrolls. Footer switches to
-       <code>↵ Run · Esc Back</code>.</p>
+       <code>↵ Run · Esc Back</code>. A sent action spins in the row that launched it — the
+       row's own box carries a 12px arc at its right edge — while the footer waits with
+       <code>Running… · Esc Cancel</code>.</p>
   </div>
   <div class="grid">
 
@@ -1444,6 +1471,23 @@ priority = 80</div>
             </div>
           </div>
           <div class="foot"><span>↵ Run · Esc Back</span></div>
+        </div>
+      </div>
+    </figure>
+
+    <figure class="card">
+      <figcaption><b>Actions · Themes, install running</b><span>480 × 216</span></figcaption>
+      <div class="stage">
+        <div class="win">
+          <div class="bar"><div class="field">themes<span class="caret"></span></div></div>
+          <div class="body">
+            <div class="rows">
+              <div class="row act">Apply theme</div>
+              <div class="row act sel"><span class="lbl">Install a theme from GitHub…</span><span class="spin"></span></div>
+              <div class="row act">Uninstall a theme…</div>
+            </div>
+          </div>
+          <div class="foot"><span>Running… · Esc Cancel</span><span class="count">2/3</span></div>
         </div>
       </div>
     </figure>

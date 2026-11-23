@@ -404,15 +404,15 @@ impl ServiceBackend {
             });
             return Ok(None);
         }
-        self.send_activation(
+        let request = self.send_activation(
             item.provider.0.clone(),
             item.id.0.clone(),
             action.id.0.clone(),
             search_request,
             false,
             input,
-        )
-        .map(Some)
+        )?;
+        Ok(Some(request))
     }
 
     /// Sends the staged action with explicit consent. The staged action is
@@ -439,14 +439,15 @@ impl ServiceBackend {
         if !permitted {
             return Err("action is not present in the current service snapshot".into());
         }
-        self.send_activation(
+        let request = self.send_activation(
             staged.provider,
             staged.id,
             staged.action.id.0,
             staged.search_request,
             true,
             staged.input,
-        )
+        )?;
+        Ok(request)
     }
 
     /// Dismisses a staged action without sending anything.
