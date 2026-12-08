@@ -1574,15 +1574,14 @@ pub unsafe extern "C" fn maccer_agent_poll(handle: *mut MaccerAgent) -> *mut c_c
         {
             agent.last_clipboard_poll = std::time::Instant::now();
             if let Some(clipboard) = &context.clipboard
-                && let Ok(Some(snapshot)) =
+                && let Ok(Some(mut snapshot)) =
                     crate::macos::clipboard::snapshot_if_changed(agent.clipboard_change_count)
             {
                 let previous = agent.clipboard_change_count.replace(snapshot.change_count);
-                if clipboard_changed(previous, snapshot.change_count) {
-                    clipboard.capture(snapshot.change_count, snapshot.text.as_deref());
-                } else {
-                    clipboard.capture(snapshot.change_count, None);
+                if !clipboard_changed(previous, snapshot.change_count) {
+                    snapshot.content = None;
                 }
+                clipboard.capture_snapshot(snapshot);
             }
         }
         match agent.receiver.try_recv() {

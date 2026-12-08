@@ -1,10 +1,8 @@
 //! Clipboard history support.
 //!
-//! [`snapshot_if_changed`] reads plain text from the general pasteboard for a
-//! history provider. It refuses content that password managers and clipboard
-//! utilities mark as sensitive, file URLs, non-text payloads, and anything over
-//! 64 KiB. Unmarked secrets can still be ordinary text, so this is not a
-//! password detector.
+//! [`snapshot_if_changed`] reads plain text or native PNG/TIFF bytes from the
+//! general pasteboard. Sensitive markers and file types suppress the entire
+//! change. Unmarked secrets can still be captured; this is not a password detector.
 //!
 //! [`paste_to_application`] writes history text back to the pasteboard and
 //! synthesizes Command-V into a chosen application. It requires macOS
@@ -12,33 +10,88 @@
 //! the keystroke, and never pastes into another application by mistake: if the
 //! target cannot be confirmed, it leaves the text on the clipboard and returns
 //! an error.
-#![cfg_attr(not(target_os = "macos"), allow(unused_imports))]
-
 use anyhow::Result;
+use std::sync::Arc;
+
+#[cfg(target_os = "macos")]
+mod image;
 
 /// Largest text accepted into history or written back for pasting.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+/// Maximum encoded size and decoded pixel count of one clipboard image.
+pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_IMAGE_PIXELS: u64 = 24_000_000;
 
-/// Current pasteboard change count plus accepted plain text, if any.
-///
-/// A `None` `text` still reports the change count so a poller can update its
-/// tracked count without re-reading hidden content on every tick.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClipboardSnapshot {
-    pub change_count: i64,
-    pub text: Option<String>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardImageFormat {
+    Png,
+    Tiff,
 }
 
-/// Poll the general pasteboard, returning `None` when `previous` already
-/// matches its change count. Pass the change count from the last snapshot (or
-/// `None` on the first poll) and ignore the returned text if you are only
-/// establishing the baseline.
+impl ClipboardImageFormat {
+    pub fn pasteboard_type(self) -> &'static str {
+        match self {
+            Self::Png => "public.png",
+            Self::Tiff => "public.tiff",
+        }
+    }
+}
+
+/// One validated original representation. Never log or serialize this payload.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClipboardImage {
+    format: ClipboardImageFormat,
+    bytes: Arc<[u8]>,
+}
+
+impl ClipboardImage {
+    /// Returns only complete, single-image data matching the advertised type,
+    /// within the encoded byte and decoded pixel limits.
+    #[cfg(target_os = "macos")]
+    pub fn from_bytes(format: ClipboardImageFormat, bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES || !image::is_valid(format, bytes) {
+            return None;
+        }
+        Some(Self {
+            format,
+            bytes: Arc::from(bytes),
+        })
+    }
+
+    pub fn format(&self) -> ClipboardImageFormat {
+        self.format
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum ClipboardContent {
+    Text(Arc<str>),
+    Image(ClipboardImage),
+}
+
+/// A baseline or rejected/racing change still carries its change count, but
+/// contains no data. An unchanged poll returns no snapshot at all.
+pub struct ClipboardSnapshot {
+    pub change_count: i64,
+    pub content: Option<ClipboardContent>,
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn copy_image(image: &ClipboardImage) -> Result<()> {
+    native::write_image(&native::general_pasteboard(), image)
+}
+
+/// Poll the general pasteboard. `None` as the previous count establishes a
+/// startup baseline without reading types or contents.
 #[cfg(target_os = "macos")]
 pub fn snapshot_if_changed(previous: Option<i64>) -> Result<Option<ClipboardSnapshot>> {
-    Ok(native::snapshot_from(
-        &native::general_pasteboard(),
-        previous,
-    ))
+    Ok(objc2::rc::autoreleasepool(|_| {
+        native::snapshot_from(&native::general_pasteboard(), previous)
+    }))
 }
 #[cfg(not(target_os = "macos"))]
 pub fn snapshot_if_changed(_previous: Option<i64>) -> Result<Option<ClipboardSnapshot>> {
@@ -98,7 +151,10 @@ pub fn send_paste(_pid: i32) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{ClipboardSnapshot, MAX_TEXT_BYTES};
+    use super::{
+        ClipboardContent, ClipboardImage, ClipboardImageFormat, ClipboardSnapshot, MAX_IMAGE_BYTES,
+        MAX_TEXT_BYTES,
+    };
     use anyhow::{Context, Result, bail};
     use core::ffi::c_void;
     use objc2::rc::Retained;
@@ -106,7 +162,7 @@ mod native {
         NSApplicationActivationOptions, NSPasteboard, NSPasteboardTypeString, NSRunningApplication,
         NSWorkspace,
     };
-    use objc2_foundation::NSString;
+    use objc2_foundation::{NSData, NSString};
 
     /// `public.utf8-plain-text`, the value behind `NSPasteboardTypeString`.
     const STRING_TYPE: &str = "public.utf8-plain-text";
@@ -170,26 +226,45 @@ mod native {
         pasteboard: &NSPasteboard,
         previous: Option<i64>,
     ) -> Option<ClipboardSnapshot> {
-        let change_count = pasteboard.changeCount() as i64;
+        snapshot_with(
+            previous,
+            || pasteboard.changeCount() as i64,
+            || read_content(pasteboard),
+        )
+    }
+
+    pub(super) fn snapshot_with(
+        previous: Option<i64>,
+        count: impl Fn() -> i64,
+        read: impl FnOnce() -> Option<ClipboardContent>,
+    ) -> Option<ClipboardSnapshot> {
+        let change_count = count();
         if previous == Some(change_count) {
             return None;
         }
-        let text = read_plain_text(pasteboard);
-        let final_count = pasteboard.changeCount() as i64;
+        if previous.is_none() {
+            return Some(ClipboardSnapshot {
+                change_count,
+                content: None,
+            });
+        }
+        let content = read();
+        let final_count = count();
         // Another process may replace the pasteboard between checking markers
-        // and reading its string. Discard that racing snapshot, fail closed.
+        // and fetching promised data. Discard that racing snapshot, fail closed.
         Some(ClipboardSnapshot {
             change_count: final_count,
-            text: if final_count == change_count {
-                text
+            content: if final_count == change_count {
+                content
             } else {
                 None
             },
         })
     }
 
-    /// Plain UTF-8 text, or `None` for anything sensitive, non-text, or oversized.
-    fn read_plain_text(pasteboard: &NSPasteboard) -> Option<String> {
+    fn read_content(pasteboard: &NSPasteboard) -> Option<ClipboardContent> {
+        // Board-level types cover all items, including legacy markers. Do not
+        // request any payload until the entire board passes these filters.
         let types = pasteboard.types()?;
         let mut has_plain_text = false;
         for declared in types.iter() {
@@ -200,9 +275,38 @@ mod native {
             {
                 return None;
             }
-            if name == STRING_TYPE {
-                has_plain_text = true;
+            has_plain_text |= name == STRING_TYPE;
+        }
+        let png = ClipboardImageFormat::Png;
+        let tiff = ClipboardImageFormat::Tiff;
+        let png_type = NSString::from_str(png.pasteboard_type());
+        let tiff_type = NSString::from_str(tiff.pasteboard_type());
+        let items = pasteboard.pasteboardItems()?;
+        for item in items.iter() {
+            // Inspect the actual item's declarations, not a board-wide type
+            // conversion or a path/URL masquerading as image content.
+            let types = item.types();
+            let has_png = types.iter().any(|ty| *ty == *png_type);
+            let has_tiff = types.iter().any(|ty| *ty == *tiff_type);
+            if !has_png && !has_tiff {
+                continue;
             }
+            // One row per change: first image item, valid PNG before TIFF.
+            // If neither works, don't capture that item's alternate text.
+            for (offered, format, ty) in [(has_png, png, &png_type), (has_tiff, tiff, &tiff_type)] {
+                if offered
+                    && let Some(data) = item.dataForType(ty)
+                    && data.len() <= MAX_IMAGE_BYTES
+                {
+                    // SAFETY: The pasteboard supplies immutable NSData for
+                    // this item. We don't mutate it or borrow beyond this call.
+                    let bytes = unsafe { data.as_bytes_unchecked() };
+                    if let Some(image) = ClipboardImage::from_bytes(format, bytes) {
+                        return Some(ClipboardContent::Image(image));
+                    }
+                }
+            }
+            return None;
         }
         if !has_plain_text {
             return None;
@@ -215,7 +319,17 @@ mod native {
         if text.len() > MAX_TEXT_BYTES {
             return None;
         }
-        Some(text)
+        Some(ClipboardContent::Text(text.into()))
+    }
+
+    pub(super) fn write_image(pasteboard: &NSPasteboard, image: &ClipboardImage) -> Result<()> {
+        let data = NSData::with_bytes(image.bytes());
+        let ty = NSString::from_str(image.format().pasteboard_type());
+        pasteboard.clearContents();
+        if !pasteboard.setData_forType(Some(&data), &ty) {
+            bail!("could not write image to the macOS pasteboard");
+        }
+        Ok(())
     }
 
     pub fn prepare_paste(text: &str, pid: i32) -> Result<()> {
@@ -313,9 +427,19 @@ mod tests {
     #[cfg(target_os = "macos")]
     mod macos {
         use super::super::native;
-        use super::super::{MAX_TEXT_BYTES, prepare_paste};
-        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-        use objc2_foundation::NSString;
+        use super::super::{
+            ClipboardContent, ClipboardImage, ClipboardImageFormat, ClipboardSnapshot,
+            MAX_IMAGE_BYTES, MAX_TEXT_BYTES, prepare_paste,
+        };
+        use ClipboardImageFormat::{Png, Tiff};
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{
+            NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting,
+        };
+        use objc2_foundation::{NSArray, NSData, NSString};
+
+        const PNG: &[u8] = include_bytes!("../../tests/fixtures/orientation-alpha.png");
+        const TIFF: &[u8] = include_bytes!("../../tests/fixtures/rotated.tiff");
 
         const MARKERS: [&str; 5] = [
             "org.nspasteboard.ConcealedType",
@@ -336,18 +460,80 @@ mod tests {
             assert!(pb.setString_forType(&NSString::from_str("sentinel"), &NSString::from_str(ty)));
         }
 
+        fn read_changed(pb: &NSPasteboard) -> ClipboardSnapshot {
+            native::snapshot_from(pb, Some(-1)).expect("changed")
+        }
+
+        fn write_items(pb: &NSPasteboard, items: &[&NSPasteboardItem]) {
+            let writers: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items
+                .iter()
+                .map(|item| ProtocolObject::from_ref(*item))
+                .collect();
+            pb.clearContents();
+            assert!(pb.writeObjects(&NSArray::from_slice(&writers)));
+        }
+
+        fn offer(item: &NSPasteboardItem, ty: ClipboardImageFormat, bytes: &[u8]) {
+            assert!(item.setData_forType(
+                &NSData::with_bytes(bytes),
+                &NSString::from_str(ty.pasteboard_type())
+            ));
+        }
+
+        fn assert_image(
+            snapshot: ClipboardSnapshot,
+            ty: ClipboardImageFormat,
+            bytes: &[u8],
+        ) -> ClipboardImage {
+            let Some(ClipboardContent::Image(image)) = snapshot.content else {
+                panic!("expected an image");
+            };
+            assert_eq!(image.format(), ty);
+            assert!(image.bytes() == bytes, "image bytes changed");
+            image
+        }
+
+        fn assert_text(snapshot: ClipboardSnapshot, expected: &str) {
+            let Some(ClipboardContent::Text(text)) = snapshot.content else {
+                panic!("expected text");
+            };
+            assert_eq!(&*text, expected);
+        }
+
         #[test]
         fn private_pasteboard_accepts_plain_text_and_tracks_change_count() {
             let pb = NSPasteboard::pasteboardWithUniqueName();
             write_string(&pb, "hello 🦀 world");
-            let first = native::snapshot_from(&pb, None).expect("first poll is always a change");
-            assert_eq!(first.text.as_deref(), Some("hello 🦀 world"));
-            assert!(native::snapshot_from(&pb, Some(first.change_count)).is_none());
+            let baseline =
+                native::snapshot_from(&pb, None).expect("first poll establishes baseline");
+            assert!(baseline.content.is_none());
+            assert!(native::snapshot_from(&pb, Some(baseline.change_count)).is_none());
             write_string(&pb, "second");
             let second =
-                native::snapshot_from(&pb, Some(first.change_count)).expect("content changed");
-            assert_eq!(second.text.as_deref(), Some("second"));
-            assert_ne!(first.change_count, second.change_count);
+                native::snapshot_from(&pb, Some(baseline.change_count)).expect("content changed");
+            assert_ne!(baseline.change_count, second.change_count);
+            assert_text(second, "second");
+        }
+
+        #[test]
+        fn startup_skips_reads_and_racing_changes_discard_content() {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            let count = || pb.changeCount() as i64;
+            let baseline = native::snapshot_with(None, count, || panic!("baseline must not read"))
+                .unwrap()
+                .change_count;
+            assert!(
+                native::snapshot_with(Some(baseline), count, || panic!("unchanged must not read"))
+                    .is_none()
+            );
+            write_string(&pb, "copied first");
+            let raced = native::snapshot_with(Some(baseline), count, || {
+                write_string(&pb, "copied during read");
+                Some(ClipboardContent::Text("discard me".into()))
+            })
+            .unwrap();
+            assert_eq!(raced.change_count, count());
+            assert!(raced.content.is_none());
         }
 
         #[test]
@@ -356,18 +542,110 @@ mod tests {
                 let pb = NSPasteboard::pasteboardWithUniqueName();
                 write_string(&pb, "hunter2");
                 add_type(&pb, marker);
-                let snapshot = native::snapshot_from(&pb, None).expect("changed");
-                assert_eq!(snapshot.text, None, "marker {marker} must hide text");
+                assert!(
+                    read_changed(&pb).content.is_none(),
+                    "marker {marker} must hide text"
+                );
             }
         }
 
         #[test]
-        fn non_text_content_is_rejected() {
+        fn private_pasteboard_round_trips_original_png_and_tiff_after_text_copy() {
             let pb = NSPasteboard::pasteboardWithUniqueName();
-            pb.clearContents();
-            add_type(&pb, "public.png");
-            let snapshot = native::snapshot_from(&pb, None).expect("changed");
-            assert_eq!(snapshot.text, None);
+            for (format, bytes) in [(Png, PNG), (Tiff, TIFF)] {
+                let source = NSPasteboardItem::new();
+                offer(&source, format, bytes);
+                write_items(&pb, &[&source]);
+                let baseline = native::snapshot_from(&pb, None).unwrap();
+                assert!(baseline.content.is_none(), "startup does not read images");
+                let image = assert_image(read_changed(&pb), format, bytes);
+                write_string(&pb, "intervening text");
+                assert_text(read_changed(&pb), "intervening text");
+                native::write_image(&pb, &image).unwrap();
+                let items = pb.pasteboardItems().unwrap();
+                assert_eq!(items.len(), 1);
+                let item = items.objectAtIndex(0);
+                let ty = NSString::from_str(format.pasteboard_type());
+                assert_eq!(item.types().to_vec(), vec![ty.clone()]);
+                assert!(item.dataForType(&ty).unwrap().to_vec() == bytes);
+                assert_image(read_changed(&pb), format, bytes);
+            }
+        }
+
+        #[test]
+        fn mixed_image_types_and_text_prefer_png_then_tiff_without_text_fallback() {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            for (png, tiff, expected) in [
+                (PNG, TIFF, Some((Png, PNG))),
+                (b"bad PNG", TIFF, Some((Tiff, TIFF))),
+                (TIFF, PNG, None), // real images with the wrong declared types
+            ] {
+                let item = NSPasteboardItem::new();
+                assert!(
+                    item.setString_forType(&NSString::from_str("alternate text"), unsafe {
+                        NSPasteboardTypeString
+                    })
+                );
+                offer(&item, Tiff, tiff); // TIFF declared before PNG
+                offer(&item, Png, png);
+                write_items(&pb, &[&item]);
+                let captured = read_changed(&pb);
+                if let Some((format, bytes)) = expected {
+                    assert_image(captured, format, bytes);
+                } else {
+                    assert!(captured.content.is_none());
+                }
+            }
+        }
+
+        #[test]
+        fn board_wide_markers_reject_images_even_when_declared_on_a_different_item() {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            for marker in MARKERS.into_iter().chain(["public.file-url"]) {
+                let image = NSPasteboardItem::new();
+                offer(&image, Png, PNG);
+                let restricted = NSPasteboardItem::new();
+                assert!(
+                    restricted.setString_forType(
+                        &NSString::from_str("file:///tmp/owned-fixture.png"),
+                        &NSString::from_str(marker),
+                    ),
+                    "cannot offer {marker} on private pasteboard"
+                );
+                write_items(&pb, &[&image, &restricted]);
+                assert!(read_changed(&pb).content.is_none(), "must honor {marker}");
+            }
+        }
+
+        #[test]
+        fn corrupt_truncated_or_oversized_image_data_is_rejected() {
+            use image::{ImageEncoder, codecs::png::PngEncoder};
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            let mut too_many_pixels = Vec::new();
+            PngEncoder::new(&mut too_many_pixels)
+                .write_image(
+                    &vec![0; 6000 * 4001],
+                    6000,
+                    4001,
+                    image::ExtendedColorType::L8,
+                )
+                .unwrap();
+            for (format, bytes) in [
+                (Png, &[][..]),
+                (Png, &PNG[..PNG.len() - 20]),
+                (Tiff, &TIFF[..TIFF.len() - 10]),
+                (Png, &vec![0; MAX_IMAGE_BYTES + 1]),
+                (Png, &too_many_pixels),
+            ] {
+                let item = NSPasteboardItem::new();
+                offer(&item, format, bytes);
+                write_items(&pb, &[&item]);
+                assert!(
+                    read_changed(&pb).content.is_none(),
+                    "must reject invalid {format:?} ({} bytes)",
+                    bytes.len()
+                );
+            }
         }
 
         #[test]
@@ -375,16 +653,14 @@ mod tests {
             let pb = NSPasteboard::pasteboardWithUniqueName();
             write_string(&pb, "/Users/someone/secret.txt");
             add_type(&pb, "public.file-url");
-            let snapshot = native::snapshot_from(&pb, None).expect("changed");
-            assert_eq!(snapshot.text, None);
+            assert!(read_changed(&pb).content.is_none());
         }
 
         #[test]
         fn oversized_text_is_rejected() {
             let pb = NSPasteboard::pasteboardWithUniqueName();
             write_string(&pb, &"a".repeat(MAX_TEXT_BYTES + 1));
-            let snapshot = native::snapshot_from(&pb, None).expect("changed");
-            assert_eq!(snapshot.text, None);
+            assert!(read_changed(&pb).content.is_none());
         }
 
         #[test]
@@ -392,8 +668,7 @@ mod tests {
             let pb = NSPasteboard::pasteboardWithUniqueName();
             let text = "a".repeat(MAX_TEXT_BYTES);
             write_string(&pb, &text);
-            let snapshot = native::snapshot_from(&pb, None).expect("changed");
-            assert_eq!(snapshot.text.as_deref(), Some(text.as_str()));
+            assert_text(read_changed(&pb), &text);
         }
 
         #[test]
@@ -412,14 +687,12 @@ mod tests {
             assert!(error.to_string().contains("empty"), "{error}");
         }
 
-        /// Reads the real general pasteboard (safe, no mutation) and calls the
-        /// paste entry points with targets that must fail before any write or
-        /// keystroke. This also forces the linker to resolve the ApplicationServices,
-        /// CoreGraphics, and CoreFoundation symbols.
+        /// Exercise the public API without reading or modifying the general
+        /// pasteboard's contents or sending any keystrokes.
         #[test]
-        fn public_api_reads_and_rejects_bad_targets_without_mutating_the_clipboard() {
-            let snapshot = super::super::snapshot_if_changed(Some(-1)).unwrap();
-            assert!(snapshot.is_some());
+        fn public_api_establishes_baseline_and_rejects_bad_paste_targets() {
+            let snapshot = super::super::snapshot_if_changed(None).unwrap().unwrap();
+            assert!(snapshot.content.is_none());
             let _ = super::super::frontmost_application_pid();
             assert!(super::super::prepare_paste("secret", i32::MAX).is_err());
             assert!(super::super::send_paste(i32::MAX).is_err());

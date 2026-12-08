@@ -231,11 +231,11 @@ fn run(args: Args) -> Result<()> {
     Application::new().run(move |cx| {
         if let Some(clipboard) = clipboard {
             // Initialize the change-count baseline before the first timer tick.
-            // Pre-existing clipboard text is deliberately not added to history.
+            // Do not read or record pre-existing clipboard content.
             let mut previous = None;
             if let Ok(Some(snapshot)) = launcher_agent::macos::clipboard::snapshot_if_changed(None) {
                 previous = Some(snapshot.change_count);
-                clipboard.capture(snapshot.change_count, None);
+                clipboard.capture_snapshot(snapshot);
             }
             cx.spawn(async move |cx| {
                 loop {
@@ -248,7 +248,7 @@ fn run(args: Args) -> Result<()> {
                                 launcher_agent::macos::clipboard::snapshot_if_changed(previous)
                             {
                                 previous = Some(snapshot.change_count);
-                                clipboard.capture(snapshot.change_count, snapshot.text.as_deref());
+                                clipboard.capture_snapshot(snapshot);
                             }
                         })
                         .is_err()

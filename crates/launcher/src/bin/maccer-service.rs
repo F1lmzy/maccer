@@ -40,7 +40,7 @@ fn main() -> Result<()> {
             "--frontend-path" => take_path(&mut frontend_path, &mut args, "--frontend-path")?,
             "--help" | "-h" => {
                 println!(
-                    "usage: maccer-service (--fixture | --apps) --socket ABSOLUTE_PATH [--config PATH] [--history PATH] [--frontend gpui|pill --frontend-path PATH]\n\nThe socket parent must be an existing private directory. Fixture mode has no native or desktop side effects.\n--apps enables configured applications, the calculator with units and currencies, files, themes, web search, text clipboard capture and theme state. --config/--history require --apps.\nOptional --frontend selects the frontend opened by the backend-owned configured global hotkey; --frontend-path is its executable or .app path. Alternatively configure [service.frontend] in config. No frontend or hotkey is enabled unless selected."
+                    "usage: maccer-service (--fixture | --apps) --socket ABSOLUTE_PATH [--config PATH] [--history PATH] [--frontend gpui|pill --frontend-path PATH]\n\nThe socket parent must be an existing private directory. Fixture mode has no native or desktop side effects.\n--apps enables configured applications, the calculator with units and currencies, files, themes, web search, text/image clipboard capture and theme state. --config/--history require --apps.\nOptional --frontend selects the frontend opened by the backend-owned configured global hotkey; --frontend-path is its executable or .app path. Alternatively configure [service.frontend] in config. No frontend or hotkey is enabled unless selected."
                 );
                 return Ok(());
             }

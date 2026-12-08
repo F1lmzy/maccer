@@ -208,6 +208,35 @@ fn unknown_provider_route_is_rejected() {
     assert_eq!(bad.error.unwrap().data.code, "PROVIDER_NOT_FOUND");
 }
 #[test]
+fn long_lived_sessions_keep_accepting_new_operations() {
+    let service = Service::fixture().unwrap();
+    let mut s = initialized(&service);
+    let view = call(
+        &mut s,
+        "2",
+        "views.open",
+        json!({"route":{"type":"provider","providerId":"themes"},"query":"","limit":20}),
+    );
+    let item = &view["sections"][0]["items"][0];
+    let action = item["actions"][0]["actionRef"].clone();
+    // A resident launcher performs hundreds of activations over one
+    // session. Filling the replay history past its bound must retire
+    // the oldest entry, never refuse the activation.
+    for index in 0..70 {
+        let params = json!({"viewId":view["viewId"],"revision":view["revision"],"actionRef":action,"operationId":format!("op-{index}")});
+        call(
+            &mut s,
+            &(index + 3).to_string(),
+            "actions.invoke",
+            params,
+        );
+    }
+    // The most recent operation still replays for a retry.
+    let retry = json!({"viewId":view["viewId"],"revision":view["revision"],"actionRef":action,"operationId":"op-69"});
+    let replay = call(&mut s, "80", "actions.invoke", retry);
+    assert!(replay["status"].is_string());
+}
+#[test]
 fn invocation_is_idempotent_but_operation_ids_cannot_be_reused() {
     let service = Service::fixture().unwrap();
     let mut s = initialized(&service);

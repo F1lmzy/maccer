@@ -1,7 +1,11 @@
-//! Shared web/clipboard acceptance. Only owned text and fake desktop effects.
+//! Shared web/clipboard acceptance with owned fixtures and fake desktop effects.
 use launcher_agent::client::{Client, RemoteError};
 use launcher_agent::core::{HistoryStore, Provider, ProviderConfig};
 use launcher_agent::macos::Platform;
+#[cfg(target_os = "macos")]
+use launcher_agent::macos::clipboard::{
+    ClipboardContent, ClipboardImage, ClipboardImageFormat, ClipboardSnapshot, MAX_IMAGE_BYTES,
+};
 use launcher_agent::protocol::{
     ContentBlock, GetDetailsParams, InvokeActionParams, Presentation, Route, ViewSnapshot,
 };
@@ -20,7 +24,10 @@ use std::{
 };
 
 #[derive(Default)]
-struct Desktop(Mutex<Vec<String>>);
+struct Desktop(
+    Mutex<Vec<String>>,
+    #[cfg(target_os = "macos")] Mutex<Vec<ClipboardImage>>,
+);
 impl Platform for Desktop {
     fn launch_application(&self, _: &Path) -> anyhow::Result<()> {
         panic!("unexpected app launch")
@@ -34,6 +41,11 @@ impl Platform for Desktop {
     }
     fn copy_text(&self, text: &str) -> anyhow::Result<()> {
         self.0.lock().unwrap().push(format!("copy:{text}"));
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    fn copy_image(&self, image: &ClipboardImage) -> anyhow::Result<()> {
+        self.1.lock().unwrap().push(image.clone());
         Ok(())
     }
 }
@@ -109,16 +121,21 @@ fn params(
     action: &str,
     operation: &str,
 ) -> InvokeActionParams {
-    let descriptor = snapshot
+    let item = snapshot
         .sections
         .iter()
         .flat_map(|s| &s.items)
         .find(|i| i.provider_id == provider)
-        .unwrap()
-        .actions
-        .iter()
-        .find(|a| a.id == action)
         .unwrap();
+    item_params(snapshot, item, action, operation)
+}
+fn item_params(
+    snapshot: &ViewSnapshot,
+    item: &launcher_agent::protocol::ResultItem,
+    action: &str,
+    operation: &str,
+) -> InvokeActionParams {
+    let descriptor = item.actions.iter().find(|a| a.id == action).unwrap();
     InvokeActionParams {
         view_id: snapshot.view_id.clone(),
         revision: snapshot.revision.clone(),
@@ -311,6 +328,94 @@ fn clipboard_stays_scoped_and_mutations_refresh_without_paste_or_history() {
             .is_err()
     );
 }
+#[cfg(target_os = "macos")]
+#[test]
+fn shared_clipboard_copies_image_from_backend_without_exposing_image_data() {
+    let running = Running::new(true);
+    let format = ClipboardImageFormat::Tiff;
+    let bytes = include_bytes!("fixtures/rotated.tiff");
+    let capture = |change_count, bytes: &[u8]| {
+        running.clipboard.capture_snapshot(ClipboardSnapshot {
+            change_count,
+            content: ClipboardImage::from_bytes(format, bytes).map(ClipboardContent::Image),
+        })
+    };
+    assert!(capture(3, bytes));
+    assert!(running.clipboard.capture(4, Some("intervening text")));
+    let revision = running.clipboard.revision();
+    assert!(!capture(5, b"not a TIFF"));
+    assert!(!capture(6, &vec![0; MAX_IMAGE_BYTES + 1]));
+    assert_eq!(running.clipboard.revision(), revision);
+
+    let mut first = running.client();
+    let mut second = running.client();
+    let home = first.open_view(Route::Home, "TIFF Image", 20).unwrap();
+    assert!(
+        home.sections
+            .iter()
+            .flat_map(|section| &section.items)
+            .all(|item| item.provider_id != "clipboard")
+    );
+    let route = Route::Provider {
+        provider_id: "clipboard".into(),
+    };
+    let viewed = first.open_view(route.clone(), "", 20).unwrap();
+    let actionable = second.open_view(route, "", 20).unwrap();
+    let rows = &viewed.sections[0].items;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].title, "intervening text");
+    let row = &rows[1];
+    assert_eq!(row.title, "TIFF Image");
+    assert_eq!(actionable.sections[0].items[1].id, row.id);
+    assert_eq!(
+        row.actions
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        ["copy", "pin", "delete", "clear"]
+    );
+    assert!(row.data.is_none());
+    assert!(row.content.is_empty());
+    assert!(!row.details_available);
+    assert!(
+        first
+            .get_details(&GetDetailsParams {
+                view_id: viewed.view_id.clone(),
+                revision: viewed.revision.clone(),
+                provider_id: "clipboard".into(),
+                item_id: row.id.clone(),
+            })
+            .is_err()
+    );
+
+    // Select the image rather than the newer text row in the second session.
+    let copied = second
+        .invoke(&item_params(
+            &actionable,
+            &actionable.sections[0].items[1],
+            "copy",
+            "copy-tiff",
+        ))
+        .unwrap();
+    assert!(matches!(copied.presentation, Some(Presentation::Close)));
+    assert!(running.desktop.0.lock().unwrap().is_empty());
+    let images = running.desktop.1.lock().unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].format(), format);
+    assert!(images[0].bytes() == bytes);
+    assert_eq!(
+        running
+            .history
+            .stats(
+                &launcher_agent::core::ProviderId("clipboard".into()),
+                &launcher_agent::core::ItemId(row.id.clone()),
+            )
+            .unwrap()
+            .count,
+        0
+    );
+}
+
 #[test]
 fn disabled_shared_providers_are_unavailable() {
     let running = Running::new(false);

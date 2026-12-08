@@ -1,3 +1,4 @@
+use super::clipboard::ClipboardImage;
 use anyhow::{Context, Result, bail};
 use std::{
     path::Path,
@@ -10,6 +11,9 @@ pub trait Platform: Send + Sync {
     fn reveal_in_finder(&self, path: &Path) -> Result<()>;
     fn open_url(&self, url: &str) -> Result<()>;
     fn copy_text(&self, text: &str) -> Result<()>;
+    fn copy_image(&self, _image: &ClipboardImage) -> Result<()> {
+        bail!("image copying is unavailable on this platform")
+    }
     fn copy_file(&self, _path: &Path) -> Result<()> {
         bail!("file copying is unavailable on this platform")
     }
@@ -132,8 +136,12 @@ impl Platform for NativePlatform {
         }
     }
 
-    /// Clipboard integration stays on the fixed system utility until NSPasteboard
-    /// ownership and main-thread behavior are needed by a feature.
+    #[cfg(target_os = "macos")]
+    fn copy_image(&self, image: &ClipboardImage) -> Result<()> {
+        let image = image.clone();
+        run_on_main(move || super::clipboard::copy_image(&image))
+    }
+
     fn copy_text(&self, text: &str) -> Result<()> {
         let mut child = Command::new("/usr/bin/pbcopy")
             .stdin(Stdio::piped())

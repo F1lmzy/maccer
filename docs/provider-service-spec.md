@@ -1,6 +1,6 @@
 # Maccer provider service architecture
 
-The experimental shared backend is implemented for Applications, the Calculator (math, unit conversions and currency conversion), Files, Web Search, text Clipboard, Themes and Wallpapers. GPUI and Pill/QML are removable native frontends. Use the [setup and operations guide](shared-service.md) for commands, current verification and remaining limits. Shell remains embedded-only; independent installation and retirement of embedded ownership are unfinished.
+The experimental shared backend is implemented for Applications, the Calculator (math, unit conversions and currency conversion), Files, Web Search, Clipboard (text and PNG/TIFF), Themes and Wallpapers. GPUI and Pill/QML are removable native frontends. Use the [setup and operations guide](shared-service.md) for commands, current verification and remaining limits. Shell remains embedded-only; independent installation and retirement of embedded ownership are unfinished.
 
 ## Ownership and navigation
 
@@ -75,7 +75,7 @@ The backend deduplicates launches through a startup grace, tracks/reaps direct c
 
 ## Shared clipboard and theme state
 
-Clipboard capture runs on the backend's main-thread timer independently of frontend connections. It establishes a no-content startup baseline, applies native sensitivity/type filters and stores bounded text only in RAM. Clipboard search is explicit-scope-only and never records usage. The [operations guide](shared-service.md#clipboard-privacy) documents bounds and privacy limits.
+Clipboard capture runs on the backend's main-thread timer independently of frontend connections. It establishes a no-content startup baseline, applies native sensitivity/type filters and stores bounded text and typed PNG/TIFF bytes only in RAM. Only text is searchable. Image rows carry a label and opaque action references; image bytes never cross IPC. Copy is performed in the backend and restores the original representation to `NSPasteboard`. Clipboard search is explicit-scope-only and never records usage. The [operations guide](shared-service.md#clipboard-privacy) documents bounds and privacy limits.
 
 mac-themer remains authoritative for palette derivation and desktop effects. The backend watches the state directory, reads bounded `current.json`, periodically reconciles and retains last-good colors. Theme state updates are independent of search revisions. Each frontend maps the same validated semantic palette to its own color types. Preview selection never installs an active palette.
 

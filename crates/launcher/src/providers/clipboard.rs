@@ -1,16 +1,17 @@
-//! In-memory, text-only clipboard history.
+//! In-memory text and image clipboard history.
 //!
-//! The provider never touches the system pasteboard itself. The parent polls
-//! the OS on the main thread, applies its own sensitivity policy, and hands
-//! sanitized text to [`ClipboardProvider::capture`]. Stored text lives only in
-//! RAM for the process lifetime: it is never written to disk and never
-//! recorded in usage history.
+//! The owner polls the OS on the main thread and passes filtered snapshots to
+//! the provider. Copy writes through the platform; search and action payloads
+//! never carry image bytes. History is not persisted or recorded as usage.
 
 use crate::core::{
     Action, ActionId, ActionOutcome, CancellationToken, Item, ItemId, Preview, Provider,
     ProviderId, SearchContext, SearchQuery,
 };
-use crate::macos::Platform;
+use crate::macos::{
+    Platform,
+    clipboard::{ClipboardContent, ClipboardImageFormat, ClipboardSnapshot, MAX_TEXT_BYTES},
+};
 use anyhow::{Result, bail};
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
@@ -29,10 +30,11 @@ use std::{
 pub const MAX_ENTRIES_LIMIT: usize = 1000;
 /// Default history size used by the launcher configuration.
 pub const DEFAULT_MAX_ENTRIES: usize = 200;
-/// Largest single clipboard entry accepted, in bytes.
-pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
-/// Largest aggregate history size, in bytes.
+/// Largest single text entry accepted, in bytes.
+pub const MAX_ENTRY_BYTES: usize = MAX_TEXT_BYTES;
+/// Independent aggregate limits for text and encoded image data, in bytes.
 pub const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_TOTAL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Longest single-line title excerpt, in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 120;
 
@@ -47,75 +49,101 @@ const CLEAR: &str = "clear";
 #[derive(Clone)]
 struct Entry {
     id: u64,
-    text: Arc<str>,
+    content: ClipboardContent,
     pinned: bool,
+}
+
+impl Entry {
+    fn text(&self) -> Option<&str> {
+        match &self.content {
+            ClipboardContent::Text(text) => Some(text),
+            ClipboardContent::Image(_) => None,
+        }
+    }
+}
+
+fn byte_len(content: &ClipboardContent) -> usize {
+    match content {
+        ClipboardContent::Text(text) => text.len(),
+        ClipboardContent::Image(image) => image.bytes().len(),
+    }
 }
 
 #[derive(Default)]
 struct Store {
     baseline: Option<i64>,
     next_id: u64,
-    total_bytes: usize,
     /// Newest entries first; the back of the deque is the oldest.
     entries: VecDeque<Entry>,
 }
 
 impl Store {
-    fn insert(&mut self, text: &str, max_entries: usize) -> bool {
-        // Exact duplicates move to the front and keep their id and pin state.
+    fn insert(&mut self, content: ClipboardContent, max_entries: usize) -> bool {
+        // Exact duplicates (type and bytes for images) keep their id and pin.
         if let Some(index) = self
             .entries
             .iter()
-            .position(|entry| entry.text.as_ref() == text)
+            .position(|entry| entry.content == content)
         {
             if let Some(entry) = self.entries.remove(index) {
                 self.entries.push_front(entry);
             }
             return true;
         }
-        // Check eviction capacity before mutating. If pins leave too little
-        // room, rejecting a new entry must not silently delete older entries.
-        let pinned_bytes: usize = self
-            .entries
-            .iter()
-            .filter(|entry| entry.pinned)
-            .map(|entry| entry.text.len())
-            .sum();
-        if self.entries.iter().filter(|entry| entry.pinned).count() >= max_entries
-            || pinned_bytes + text.len() > MAX_TOTAL_BYTES
-        {
+
+        let is_image = matches!(content, ClipboardContent::Image(_));
+        let same_kind = |entry: &Entry| entry.text().is_none() == is_image;
+        let limit = if is_image {
+            MAX_TOTAL_IMAGE_BYTES
+        } else {
+            MAX_TOTAL_BYTES
+        };
+        let incoming = byte_len(&content);
+        let (mut used, mut pinned_bytes, mut pinned_count) = (0, 0, 0);
+        for entry in &self.entries {
+            let bytes = if same_kind(entry) {
+                byte_len(&entry.content)
+            } else {
+                0
+            };
+            used += bytes;
+            if entry.pinned {
+                pinned_bytes += bytes;
+                pinned_count += 1;
+            }
+        }
+        // Preflight both limits so a rejected capture never evicts anything.
+        if pinned_count >= max_entries || pinned_bytes + incoming > limit {
             return false;
         }
-        while self.entries.len() >= max_entries {
-            if !self.evict_oldest_unpinned() {
-                return false;
-            }
+        // Free bytes from the same budget first; count-based eviction is
+        // shared across both types and may already be satisfied by this.
+        while used + incoming > limit {
+            let removed = self.evict_oldest_unpinned(same_kind);
+            used -= byte_len(&removed.content);
         }
-        while self.total_bytes + text.len() > MAX_TOTAL_BYTES {
-            if !self.evict_oldest_unpinned() {
-                return false;
-            }
+        if self.entries.len() >= max_entries {
+            self.evict_oldest_unpinned(|_| true);
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.total_bytes += text.len();
         self.entries.push_front(Entry {
             id,
-            text: Arc::from(text),
+            content,
             pinned: false,
         });
         true
     }
 
-    fn evict_oldest_unpinned(&mut self) -> bool {
-        let Some(index) = self.entries.iter().rposition(|entry| !entry.pinned) else {
-            return false;
-        };
-        if let Some(entry) = self.entries.remove(index) {
-            self.total_bytes = self.total_bytes.saturating_sub(entry.text.len());
-            return true;
-        }
-        false
+    fn evict_oldest_unpinned(&mut self, eligible: impl Fn(&Entry) -> bool) -> Entry {
+        let index = self
+            .entries
+            .iter()
+            .rposition(|entry| !entry.pinned && eligible(entry))
+            .expect("eviction capacity was checked before insertion");
+        self.entries
+            .remove(index)
+            .expect("entry exists at matching index")
     }
 }
 
@@ -136,10 +164,25 @@ impl ClipboardProvider {
         }
     }
 
-    /// Records a pasteboard change observed by the caller. The first call only
-    /// establishes the baseline, so the clipboard contents that predate launch
-    /// are never recorded. Returns whether the history changed.
+    /// Injects an owned-source text change (used by fixtures/tests).
     pub fn capture(&self, change_count: i64, text: Option<&str>) -> bool {
+        self.capture_snapshot(ClipboardSnapshot {
+            change_count,
+            content: text
+                .filter(|text| text.len() <= MAX_ENTRY_BYTES)
+                .map(|text| ClipboardContent::Text(text.into())),
+        })
+    }
+
+    /// Records a filtered pasteboard change. The first call establishes the
+    /// baseline, even if a caller supplies content. Returns whether history changed.
+    pub fn capture_snapshot(
+        &self,
+        ClipboardSnapshot {
+            change_count,
+            content,
+        }: ClipboardSnapshot,
+    ) -> bool {
         let mut store = self.lock();
         match store.baseline {
             None => {
@@ -149,13 +192,15 @@ impl ClipboardProvider {
             Some(previous) if previous == change_count => return false,
             Some(_) => store.baseline = Some(change_count),
         }
-        let Some(text) = text else {
+        let Some(content) = content else {
             return false;
         };
-        if text.trim().is_empty() || text.len() > MAX_ENTRY_BYTES {
+        if let ClipboardContent::Text(text) = &content
+            && (text.trim().is_empty() || text.len() > MAX_ENTRY_BYTES)
+        {
             return false;
         }
-        let captured = store.insert(text, self.max_entries);
+        let captured = store.insert(content, self.max_entries);
         drop(store);
         if captured {
             self.revision.fetch_add(1, Ordering::Relaxed);
@@ -178,19 +223,23 @@ impl ClipboardProvider {
     }
 
     fn item(entry: &Entry) -> Item {
+        let (title, label) = match &entry.content {
+            ClipboardContent::Text(text) => (excerpt(text), "Text clipboard"),
+            ClipboardContent::Image(image) => (
+                match image.format() {
+                    ClipboardImageFormat::Png => "PNG Image",
+                    ClipboardImageFormat::Tiff => "TIFF Image",
+                }
+                .into(),
+                "Image clipboard",
+            ),
+        };
         Item {
             id: ItemId(format!("{ID}:{}", entry.id)),
             provider: ProviderId(ID.into()),
-            title: excerpt(&entry.text),
-            subtitle: Some(
-                if entry.pinned {
-                    "Pinned"
-                } else {
-                    "Text clipboard"
-                }
-                .into(),
-            ),
-            // The item carries only the numeric entry id, never the text.
+            title,
+            subtitle: Some(if entry.pinned { "Pinned" } else { label }.into()),
+            // The item payload carries only the numeric entry id.
             keywords: Vec::new(),
             icon: None,
             score: 0.0,
@@ -227,7 +276,7 @@ impl Provider for ClipboardProvider {
     }
     fn supports_preview(&self, item: &Item) -> bool {
         let store = self.lock();
-        Self::lookup(&store, item).is_some()
+        Self::lookup(&store, item).and_then(Entry::text).is_some()
     }
     fn preview_revision(&self, _item: &Item) -> u64 {
         self.revision()
@@ -237,11 +286,11 @@ impl Provider for ClipboardProvider {
             bail!("preview cancelled");
         }
         let store = self.lock();
-        let Some(entry) = Self::lookup(&store, item) else {
+        let Some(text) = Self::lookup(&store, item).and_then(Entry::text) else {
             return Ok(None);
         };
         Ok(Some(Preview::Text {
-            text: entry.text.to_string(),
+            text: text.to_string(),
             truncated: false,
         }))
     }
@@ -274,8 +323,9 @@ impl Provider for ClipboardProvider {
             let score = match &pattern {
                 None => 0,
                 Some(pattern) => {
+                    let Some(text) = entry.text() else { continue };
                     let mut buffer = Vec::new();
-                    match pattern.score(Utf32Str::new(&entry.text, &mut buffer), &mut matcher) {
+                    match pattern.score(Utf32Str::new(text, &mut buffer), &mut matcher) {
                         Some(score) => score,
                         None => continue,
                     }
@@ -319,15 +369,17 @@ impl Provider for ClipboardProvider {
                 title: "Pin".into(),
             }
         };
-        vec![
-            Action {
-                id: ActionId(COPY.into()),
-                title: "Copy".into(),
-            },
-            Action {
+        let mut actions = vec![Action {
+            id: ActionId(COPY.into()),
+            title: "Copy".into(),
+        }];
+        if entry.text().is_some() {
+            actions.push(Action {
                 id: ActionId(PASTE.into()),
                 title: "Paste".into(),
-            },
+            });
+        }
+        actions.extend([
             pin,
             Action {
                 id: ActionId(DELETE.into()),
@@ -337,7 +389,8 @@ impl Provider for ClipboardProvider {
                 id: ActionId(CLEAR.into()),
                 title: "Clear History".into(),
             },
-        ]
+        ]);
+        actions
     }
     fn activate(&self, item: &Item, action: &Action) -> Result<ActionOutcome> {
         if item.provider.0 != ID {
@@ -351,16 +404,16 @@ impl Provider for ClipboardProvider {
         let action_id = action.id.0.as_str();
         // Copy leaves the store untouched, so release the lock before the call out.
         if action_id == COPY {
-            let text = {
+            let content = {
                 let store = self.lock();
-                store
-                    .entries
-                    .iter()
-                    .find(|entry| entry.id == id)
-                    .map(|entry| entry.text.to_string())
+                Self::lookup(&store, item)
+                    .map(|entry| entry.content.clone())
                     .ok_or_else(|| anyhow::anyhow!("clipboard entry is no longer available"))?
             };
-            self.platform.copy_text(&text)?;
+            match content {
+                ClipboardContent::Text(text) => self.platform.copy_text(&text)?,
+                ClipboardContent::Image(image) => self.platform.copy_image(&image)?,
+            }
             return Ok(ActionOutcome::Close);
         }
         let mut store = self.lock();
@@ -371,21 +424,17 @@ impl Provider for ClipboardProvider {
             .ok_or_else(|| anyhow::anyhow!("clipboard entry is no longer available"))?;
         match action_id {
             PASTE => {
-                return Ok(ActionOutcome::PasteText(
-                    store.entries[index].text.to_string(),
-                ));
+                let Some(text) = store.entries[index].text() else {
+                    bail!("direct Paste is only available for text");
+                };
+                return Ok(ActionOutcome::PasteText(text.to_string()));
             }
             PIN => store.entries[index].pinned = true,
             UNPIN => store.entries[index].pinned = false,
             DELETE => {
-                if let Some(removed) = store.entries.remove(index) {
-                    store.total_bytes = store.total_bytes.saturating_sub(removed.text.len());
-                }
+                store.entries.remove(index);
             }
-            CLEAR => {
-                store.entries.clear();
-                store.total_bytes = 0;
-            }
+            CLEAR => store.entries.clear(),
             other => bail!("unsupported clipboard action: {other}"),
         }
         drop(store);
@@ -402,9 +451,14 @@ mod tests {
     };
     use std::{path::Path, sync::Mutex};
 
+    #[cfg(target_os = "macos")]
+    use crate::macos::clipboard::{ClipboardImage, MAX_IMAGE_BYTES};
+
     #[derive(Default)]
     struct Fake {
         copied: Mutex<Vec<String>>,
+        #[cfg(target_os = "macos")]
+        images: Mutex<Vec<ClipboardImage>>,
     }
     impl Platform for Fake {
         fn launch_application(&self, _: &Path) -> Result<()> {
@@ -418,6 +472,11 @@ mod tests {
         }
         fn copy_text(&self, text: &str) -> Result<()> {
             self.copied.lock().unwrap().push(text.to_owned());
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        fn copy_image(&self, image: &ClipboardImage) -> Result<()> {
+            self.images.lock().unwrap().push(image.clone());
             Ok(())
         }
     }
@@ -459,6 +518,159 @@ mod tests {
             score: 0.0,
             payload: json!({"entry": 1}),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn capture_image(
+        p: &ClipboardProvider,
+        change_count: i64,
+        image: Option<ClipboardImage>,
+    ) -> bool {
+        p.capture_snapshot(ClipboardSnapshot {
+            change_count,
+            content: image.map(ClipboardContent::Image),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn image_copy_restores_original_type_and_bytes_without_paste_or_preview() {
+        let (p, platform) = provider(4);
+        let format = ClipboardImageFormat::Png;
+        let bytes = include_bytes!("../../tests/fixtures/orientation-alpha.png");
+        let image = ClipboardImage::from_bytes(format, bytes).unwrap();
+        assert!(
+            !capture_image(&p, 1, Some(image.clone())),
+            "startup baseline"
+        );
+        assert!(capture_image(&p, 2, Some(image.clone())));
+        assert!(p.capture(3, Some("intervening text")));
+        let rows = p.search(&query(""), &ctx(10)).unwrap();
+        assert_eq!(rows.len(), 2);
+        let row = &rows[1];
+        assert_eq!(row.title, "PNG Image");
+        assert_eq!(row.payload, json!({"entry": 0}));
+        assert_eq!(p.search(&query("intervening"), &ctx(10)).unwrap().len(), 1);
+        assert!(p.search(&query("PNG"), &ctx(10)).unwrap().is_empty());
+        assert!(!p.supports_preview(row));
+        assert!(
+            p.preview(row, &CancellationToken::default())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(p.actions(row)[0].id.0, COPY);
+        assert!(p.actions(row).iter().all(|action| action.id.0 != PASTE));
+        assert!(
+            p.activate(
+                row,
+                &Action {
+                    id: ActionId(PASTE.into()),
+                    title: "Paste".into()
+                }
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            p.activate(row, &action(&p, row, COPY)).unwrap(),
+            ActionOutcome::Close
+        ));
+        assert!(platform.copied.lock().unwrap().is_empty());
+        {
+            let copies = platform.images.lock().unwrap();
+            assert_eq!(copies.len(), 1);
+            assert_eq!(copies[0].format(), format);
+            assert!(copies[0].bytes() == bytes);
+        }
+        assert!(capture_image(&p, 4, Some(image.clone())));
+        let rows = p.search(&query(""), &ctx(10)).unwrap();
+        assert_eq!(rows.len(), 2, "duplicate moves to the front");
+        assert_eq!(rows[0].id, row.id);
+        p.activate(row, &action(&p, row, PIN)).unwrap();
+        assert!(capture_image(&p, 5, Some(image.clone())));
+        let pinned = p.search(&query(""), &ctx(10)).unwrap().remove(0);
+        assert_eq!(pinned.id, row.id);
+        assert_eq!(pinned.subtitle.as_deref(), Some("Pinned"));
+        p.activate(&pinned, &action(&p, &pinned, DELETE)).unwrap();
+        assert!(
+            p.activate(
+                row,
+                &Action {
+                    id: ActionId(COPY.into()),
+                    title: "Copy".into()
+                }
+            )
+            .is_err()
+        );
+        assert!(capture_image(&p, 6, Some(image)));
+        let row = p.search(&query(""), &ctx(10)).unwrap().remove(0);
+        p.activate(&row, &action(&p, &row, PIN)).unwrap();
+        p.activate(&row, &action(&p, &row, CLEAR)).unwrap();
+        assert!(
+            p.search(&query(""), &ctx(10)).unwrap().is_empty(),
+            "Clear includes pins"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn image_budget_is_independent_and_rejection_leaves_unpinned_entries_alone() {
+        let (p, _) = provider(20);
+        baseline(&p);
+        assert!(p.capture(1, Some("oldest text")));
+        let format = ClipboardImageFormat::Tiff;
+        // TIFF strips are addressed by offsets; unreferenced trailing padding
+        // keeps the fixture decodable while exercising the exact byte limit.
+        let mut bytes = include_bytes!("../../tests/fixtures/rotated.tiff").to_vec();
+        bytes.resize(MAX_IMAGE_BYTES, 0);
+        let last_byte = bytes.len() - 1;
+        let mut pins = Vec::new();
+        for index in 0..MAX_TOTAL_IMAGE_BYTES / MAX_IMAGE_BYTES {
+            bytes[last_byte] = index as u8;
+            assert!(capture_image(
+                &p,
+                2 + index as i64,
+                ClipboardImage::from_bytes(format, &bytes)
+            ));
+            let row = p.search(&query(""), &ctx(20)).unwrap()[index].clone();
+            assert_eq!(row.title, "TIFF Image");
+            p.activate(&row, &action(&p, &row, PIN)).unwrap();
+            pins.push(row);
+        }
+        let rows = p.search(&query(""), &ctx(20)).unwrap();
+        assert_eq!(rows.len(), pins.len() + 1);
+        let revision = p.revision();
+        bytes[last_byte] = 0xff;
+        let candidate = ClipboardImage::from_bytes(format, &bytes).unwrap();
+        assert!(
+            !capture_image(&p, 10, Some(candidate.clone())),
+            "image budget entirely pinned"
+        );
+        assert_eq!(p.revision(), revision);
+        p.activate(&pins[0], &action(&p, &pins[0], UNPIN)).unwrap();
+        assert!(capture_image(&p, 11, Some(candidate)));
+        let rows = p.search(&query(""), &ctx(20)).unwrap();
+        assert_eq!(rows.len(), pins.len() + 1);
+        assert!(rows.iter().all(|row| row.id != pins[0].id));
+        assert!(rows.iter().any(|row| row.title == "oldest text"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn invalid_or_oversized_image_does_not_evict_a_full_history() {
+        let (p, _) = provider(1);
+        baseline(&p);
+        assert!(p.capture(1, Some("keep me")));
+        let revision = p.revision();
+        for (change, bytes) in [
+            (2, &b"not an image"[..]),
+            (3, &vec![0; MAX_IMAGE_BYTES + 1]),
+        ] {
+            let rejected = ClipboardImage::from_bytes(ClipboardImageFormat::Png, bytes);
+            assert!(rejected.is_none());
+            assert!(!capture_image(&p, change, rejected));
+        }
+        assert_eq!(p.revision(), revision);
+        assert_eq!(p.search(&query(""), &ctx(10)).unwrap()[0].title, "keep me");
     }
 
     #[test]

@@ -45,6 +45,7 @@ pub struct Session {
     details: HashMap<(String, String), DetailsRef>,
     asset_grants: HashMap<(String, String), (ProviderId, u64)>,
     operations: HashMap<String, (InvokeActionParams, Result<OperationResult, RpcError>)>,
+    operation_order: std::collections::VecDeque<String>,
     next_view: u64,
     next_action: u64,
     cancellation: Option<CancellationToken>,
@@ -59,6 +60,7 @@ impl Session {
             view: None,
             coordinator,
             actions: HashMap::new(),
+            operation_order: std::collections::VecDeque::new(),
             details: HashMap::new(),
             asset_grants: HashMap::new(),
             operations: HashMap::new(),
@@ -973,13 +975,6 @@ impl Session {
                 "operationId was already used for different parameters",
             ));
         }
-        if self.operations.len() >= 64 {
-            return Err(err(
-                -32020,
-                "OPERATION_LIMIT",
-                "operation history is full for this session",
-            ));
-        }
         let view = self
             .view
             .as_ref()
@@ -1165,8 +1160,7 @@ impl Session {
                 eprintln!("Maccer service: usage history write failed after a successful action");
             }
         }
-        self.operations
-            .insert(p.operation_id.clone(), (p, Ok(result.clone())));
+        self.remember_operation(p, Ok(result.clone()));
         Ok(result)
     }
     fn cache_operation_error(
@@ -1174,9 +1168,31 @@ impl Session {
         p: InvokeActionParams,
         error: RpcError,
     ) -> Result<OperationResult, RpcError> {
-        self.operations
-            .insert(p.operation_id.clone(), (p, Err(error.clone())));
+        self.remember_operation(p, Err(error.clone()));
         Err(error)
+    }
+    /// Idempotent replay memory for retries of recent operations. The
+    /// bound is a FIFO eviction, not a rejection: a resident frontend
+    /// keeps one session for its whole lifetime, so refusing new work
+    /// after a fixed number of activations would brick the launcher,
+    /// while retiring the oldest entry only trades replay protection a
+    /// client can no longer be waiting on.
+    fn remember_operation(
+        &mut self,
+        p: InvokeActionParams,
+        outcome: Result<OperationResult, RpcError>,
+    ) {
+        const REMEMBERED_OPERATIONS: usize = 64;
+        while self.operations.len() >= REMEMBERED_OPERATIONS {
+            match self.operation_order.pop_front() {
+                Some(oldest) => {
+                    self.operations.remove(&oldest);
+                }
+                None => break,
+            }
+        }
+        self.operation_order.push_back(p.operation_id.clone());
+        self.operations.insert(p.operation_id.clone(), (p, outcome));
     }
 }
 impl Drop for Session {

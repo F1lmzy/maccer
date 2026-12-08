@@ -40,18 +40,11 @@ impl ClipboardMonitor {
             return;
         }
         self.next_poll = now + std::time::Duration::from_millis(300);
-        // Errors and rejected text never get logged or written to disk.
+        // Ignore read errors and forward even rejected changes to advance
+        // the baseline without logging or persisting clipboard contents.
         if let Ok(Some(snapshot)) = read(self.previous) {
-            let baseline = self.previous.is_none();
             self.previous = Some(snapshot.change_count);
-            self.provider.capture(
-                snapshot.change_count,
-                if baseline {
-                    None
-                } else {
-                    snapshot.text.as_deref()
-                },
-            );
+            self.provider.capture_snapshot(snapshot);
         }
     }
 }
@@ -108,7 +101,7 @@ impl Provider for ClipboardServiceProvider {
 }
 impl ServiceProvider for ClipboardServiceProvider {
     fn description(&self) -> &str {
-        "Text clipboard history, captured in memory by the backend"
+        "Text and image clipboard history, captured in memory by the backend"
     }
     fn kind(&self) -> &str {
         "clipboard"
@@ -160,7 +153,7 @@ impl ServiceProvider for ClipboardServiceProvider {
 #[cfg(test)]
 mod capture_tests {
     use super::*;
-    use crate::macos::clipboard::ClipboardSnapshot;
+    use crate::macos::clipboard::{ClipboardContent, ClipboardSnapshot};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -187,7 +180,7 @@ mod capture_tests {
             assert_eq!(previous, None);
             Ok(Some(ClipboardSnapshot {
                 change_count: 10,
-                text: Some("before launch".into()),
+                content: Some(ClipboardContent::Text("before launch".into())),
             }))
         });
         assert_eq!(provider.revision(), 0);
@@ -198,14 +191,14 @@ mod capture_tests {
             assert_eq!(previous, Some(10));
             Ok(Some(ClipboardSnapshot {
                 change_count: 11,
-                text: Some("new owned text".into()),
+                content: Some(ClipboardContent::Text("new owned text".into())),
             }))
         });
         assert_eq!(provider.revision(), 1);
         monitor.poll_with(now + Duration::from_millis(600), |_| {
             Ok(Some(ClipboardSnapshot {
                 change_count: 12,
-                text: None,
+                content: None,
             }))
         });
         assert_eq!(provider.revision(), 1, "filtered data cannot enter history");
@@ -216,9 +209,37 @@ mod capture_tests {
             assert_eq!(previous, Some(12));
             Ok(Some(ClipboardSnapshot {
                 change_count: 13,
-                text: Some("recovered".into()),
+                content: Some(ClipboardContent::Text("recovered".into())),
             }))
         });
         assert_eq!(provider.revision(), 2);
+        #[cfg(target_os = "macos")]
+        {
+            use crate::macos::clipboard::{ClipboardImage, ClipboardImageFormat};
+            let bytes = include_bytes!("../../tests/fixtures/rotated.tiff");
+            let image = ClipboardImage::from_bytes(ClipboardImageFormat::Tiff, bytes).unwrap();
+            monitor.poll_with(now + Duration::from_millis(1500), |previous| {
+                assert_eq!(previous, Some(13));
+                Ok(Some(ClipboardSnapshot {
+                    change_count: 14,
+                    content: Some(ClipboardContent::Image(image)),
+                }))
+            });
+            assert_eq!(provider.revision(), 3);
+            let rows = provider
+                .search(
+                    &SearchQuery {
+                        raw: ":".into(),
+                        text: "".into(),
+                    },
+                    &SearchContext {
+                        generation: 0,
+                        cancellation: CancellationToken::default(),
+                        limit: 10,
+                    },
+                )
+                .unwrap();
+            assert_eq!(rows[0].title, "TIFF Image");
+        }
     }
 }
