@@ -159,9 +159,9 @@ fn live_apps(
     use launcher_agent::providers::apps::ApplicationProvider;
     use launcher_agent::service::{
         ApplicationServiceProvider, AssetStore, CalculatorServiceProvider, ClipboardMonitor,
-        ClipboardServiceProvider, FilesServiceProvider, NativeIconResolver, ServiceProvider,
-        ThemeApply, ThemeCatalog, ThemeInstall, ThemeServiceProvider, ThemerState, WallpaperApply,
-        WallpaperLocation, WallpaperServiceProvider, WebServiceProvider,
+        ClipboardServiceProvider, FilesServiceProvider, NativeIconResolver, RexServiceProvider,
+        ServiceProvider, ThemeApply, ThemeCatalog, ThemeInstall, ThemeServiceProvider, ThemerState,
+        WallpaperApply, WallpaperLocation, WallpaperServiceProvider, WebServiceProvider,
     };
     let explicit = config.is_some();
     let config_file = match config {
@@ -312,6 +312,11 @@ fn live_apps(
     } else {
         None
     };
+    let rex = config.extensions.rex.enabled.then(|| {
+        let provider = launcher_agent::rex::RexProvider::new(&config, dirs::home_dir());
+        let provider_config = provider.handle().settings().provider_config();
+        (provider, provider_config)
+    });
     let mut registrations: Vec<(
         Arc<dyn ServiceProvider>,
         launcher_agent::core::ProviderConfig,
@@ -328,6 +333,9 @@ fn live_apps(
     ];
     if let Some(files) = files {
         registrations.push((files, config.providers.files));
+    }
+    if let Some((rex, provider_config)) = rex {
+        registrations.push((Arc::new(RexServiceProvider::new(rex)), provider_config));
     }
     if let Some(wallpapers) = wallpapers {
         registrations.push((Arc::new(wallpapers), config.providers.wallpapers));

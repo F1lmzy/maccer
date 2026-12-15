@@ -565,6 +565,11 @@ fn make_registry(fixture: bool) -> Result<EmbeddedRegistry> {
             config.providers.files.clone(),
         )?;
     }
+    if !fixture && config.extensions.rex.enabled {
+        let provider = crate::rex::RexProvider::new(&config, dirs::home_dir());
+        let provider_config = provider.handle().settings().provider_config();
+        registry.register(Arc::new(provider), provider_config)?;
+    }
     let clipboard = if !fixture && config.providers.clipboard.enabled {
         let provider = Arc::new(crate::providers::clipboard::ClipboardProvider::new(
             platform.clone(),
