@@ -87,7 +87,7 @@ fn main() {
             coordinator,
             history,
             launcher_agent::ui::LauncherOptions {
-                width: 480.,
+                width: 750.,
                 max_results: 8,
                 ..Default::default()
             },
@@ -103,7 +103,8 @@ fn main() {
                 completed.load(Ordering::Acquire),
                 "preview worker never completed"
             );
-            for (index, expected_width) in [760., 480., 760., 480., 760.].into_iter().enumerate() {
+            let mut top = None;
+            for (index, expected_width) in [824., 600., 824., 600., 824.].into_iter().enumerate() {
                 if index > 0 {
                     cx.update(|cx| {
                         gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
@@ -121,8 +122,9 @@ fn main() {
                     window.update(cx, |_, window, cx| {
                         let bounds = window.bounds();
                         let center = window.display(cx).unwrap().bounds().center();
+                        let expected_top = *top.get_or_insert(bounds.origin.y);
                         assert!((bounds.center().x - center.x).abs() <= gpui::px(1.));
-                        assert!((bounds.center().y - center.y).abs() <= gpui::px(1.));
+                        assert!((bounds.origin.y - expected_top).abs() <= gpui::px(1.));
                         assert!(
                             (bounds.size.width - gpui::px(expected_width)).abs() <= gpui::px(1.)
                         );

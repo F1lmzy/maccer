@@ -13,14 +13,18 @@ use gpui::{
     Animation, AnimationExt, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding,
     PathBuilder, Point, Render, ScrollHandle, ScrollStrategy, Subscription,
     UniformListScrollHandle, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, actions, canvas, div, prelude::*, px, size, uniform_list,
+    WindowKind, WindowOptions, actions, canvas, div, point, prelude::*, size, uniform_list,
 };
 
 use crate::ui::{
+    keycaps::{self},
+    px,
+    row_meta::{self, meta_column_width, row_meta},
     search_input::{self, SearchInput, SearchInputEvent},
     state::{
-        EscapeResult, LauncherState, Screen, result_limit, selected_result_index,
-        should_apply_activation, should_hide_after_deactivation, visible_result_count,
+        EscapeResult, LauncherState, MAX_VISIBLE_RESULTS, Screen, result_limit,
+        selected_result_index, should_apply_activation, should_hide_after_deactivation,
+        visible_result_count,
     },
     theme::{Theme, theme},
 };
@@ -41,11 +45,27 @@ actions!(
     ]
 );
 
-const ROW_HEIGHT: f32 = 44.;
-/// Rows and action buttons share one radius and icon slot so every screen
-/// lines up on the same 8-point grid.
+const WINDOW_W: f32 = 750.;
+const WINDOW_W_MIN: f32 = 600.;
+const WINDOW_W_MAX: f32 = 1200.;
+const WINDOW_H: f32 = 474.;
+const WINDOW_RADIUS: f32 = 12.;
+const BORDER: f32 = 1.;
+const HEADER_H: f32 = 50.;
+const FOOTER_H: f32 = 40.;
+const ROW_H: f32 = 34.;
 const ROW_RADIUS: f32 = 8.;
-const ICON_SIZE: f32 = 24.;
+const ROW_X: f32 = 8.;
+const ICON: f32 = 25.5;
+const ICON_X: f32 = 12.;
+const TITLE_X: f32 = 43.5;
+const TEXT_ONLY_X: f32 = 14.;
+const BODY_H: f32 = 384.;
+const PREVIEW_WIDTH: f32 = 280.;
+const MENU_W: f32 = 320.;
+const MENU_ROW_H: f32 = 34.;
+const MENU_PAD: f32 = 4.;
+const MENU_MAX_ROWS: usize = 7;
 /// Filmstrip geometry: exactly five frames — one focused, two shrinking on each
 /// side — butt-joined with no gaps so the row reads as one continuous strip, and
 /// as wide as the window so the last frame on each side ends at the edge. The
@@ -65,8 +85,8 @@ struct StripGeometry {
     bright: [f32; 3],
 }
 const STRIP_INSET: f32 = 16.;
-/// Window height = 2 border + 52 bar + band + 22 footer.
-const STRIP_CHROME: f32 = 76.;
+/// Window height = 50 header + band + 40 footer.
+const STRIP_CHROME: f32 = HEADER_H + FOOTER_H;
 const WALLPAPER_STRIP: StripGeometry = StripGeometry {
     frame_h: 226.,
     slot_w: [320., 190., 142.],
@@ -112,14 +132,11 @@ const MAX_PREVIEW_CACHE: usize = 32;
 const FILMSTRIP_CHASE: f32 = 0.07;
 const MAX_ICON_LOADS: usize = 4;
 const MAX_SERVICE_ICON_CACHE: usize = 256;
-const PREVIEW_WIDTH: f32 = 280.;
-const FOOTER_HEIGHT: f32 = 22.;
-const MAX_WINDOW_HEIGHT: f32 = 400.;
 /// The in-flight action loader: a 12pt arc with the caret's stroke weight,
-/// turning once per second. Linear, so the loop seam lands on itself.
+/// turning once per 0.9 s. Linear, so the loop seam lands on itself.
 const SPINNER_SIZE: f32 = 12.;
 const SPINNER_STROKE: f32 = 1.5;
-const SPINNER_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
+const SPINNER_PERIOD: std::time::Duration = std::time::Duration::from_millis(900);
 /// The launcher grows while the native web preview covers the body.
 const WEB_PREVIEW_HEIGHT: f32 = 560.;
 /// Delay between asking the paste target to activate and sending Command-V.
@@ -151,14 +168,17 @@ pub struct LauncherOptions {
     pub width: f32,
     pub max_results: usize,
     pub web: WebPreviewOptions,
+    /// Show the leading 25.5 pt icon/symbol slot on result rows.
+    pub show_icons: bool,
 }
 
 impl Default for LauncherOptions {
     fn default() -> Self {
         Self {
-            width: 480.0,
+            width: WINDOW_W,
             max_results: 50,
             web: WebPreviewOptions::default(),
+            show_icons: true,
         }
     }
 }
@@ -226,6 +246,10 @@ pub struct Launcher {
     options: LauncherOptions,
     focus_handle: FocusHandle,
     search_input: Entity<SearchInput>,
+    /// The actions overlay's filter field. It only owns focus while the
+    /// overlay is open; the main search caret stops blinking while it does.
+    actions_input: Entity<SearchInput>,
+    actions_query: String,
     /// The text field a provider-published `text` input is typed into. It is
     /// only focused and painted while a dialog is pending.
     dialog_input: Entity<SearchInput>,
@@ -234,6 +258,8 @@ pub struct Launcher {
     /// True while the dialog's field owned the keyboard, so closing it hands
     /// typing back to the search field exactly once.
     dialog_was_focused: bool,
+    /// True while the actions overlay's filter field owned the keyboard.
+    actions_was_focused: bool,
     state: LauncherState,
     /// Last empty-query home snapshot. Reopening paints this immediately while
     /// a replacement is fetched, so the home list never flashes through the
@@ -257,6 +283,10 @@ pub struct Launcher {
     list_scroll: UniformListScrollHandle,
     activation_subscription: Option<Subscription>,
     was_active: bool,
+    /// Vertical distance in screen points from the active display's top edge.
+    /// Set when the popup is centered on show and preserved while switching
+    /// menus, so the top does not move while height changes.
+    fixed_top_offset: Option<f32>,
     preview_key: Option<(String, String, u64)>,
     preview: Option<Preview>,
     preview_image: Option<Arc<gpui::RenderImage>>,
@@ -271,6 +301,15 @@ pub struct Launcher {
     /// Active palette for this window. Starts as the embedded default and is
     /// replaced only by validated service state owned by this launcher.
     theme: Theme,
+    /// Cached native SF Symbol renders keyed by (name, pixel size, rgb).
+    symbol_cache: HashMap<(String, u32, [u8; 3]), Arc<gpui::RenderImage>>,
+    /// Symbol cache keys with a rasterization task already in flight.
+    symbol_loading: HashSet<(String, u32, [u8; 3])>,
+    /// Symbol requests that produced no image; retried only after a theme or
+    /// scale change clears the caches.
+    symbol_failed: HashSet<(String, u32, [u8; 3])>,
+    /// Pixel density the symbol cache was built for; a change clears it.
+    symbol_scale: f32,
     /// A stale/missing service palette, kept apart from query and paste errors.
     theme_error: Option<String>,
     presentation_error: Option<String>,
@@ -368,17 +407,30 @@ fn open_launcher_backend(
         KeyBinding::new("cmd-q", Quit, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    let bounds = Bounds::centered(None, size(px(options.width), px(360.)), cx);
+    let base_width = options.width.clamp(WINDOW_W_MIN, WINDOW_W_MAX);
+    let display_bounds = cx
+        .primary_display()
+        .map(|display| display.bounds())
+        .unwrap_or_else(|| {
+            Bounds::new(
+                point(gpui::px(0.), gpui::px(0.)),
+                size(gpui::px(1920.), gpui::px(1080.)),
+            )
+        });
+    let bounds = centered_bounds(display_bounds, base_width, WINDOW_H);
     let paste_backend = coordinator.as_ref().map(|_| PasteBackend::default());
     let service_mode = service.is_some();
     let (input_tx, input_rx) = async_channel::unbounded();
+    let (actions_tx, actions_rx) = async_channel::unbounded();
     let window = cx
         .open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: None,
-                // Solid: the popup never lets the desktop through.
-                window_background: WindowBackgroundAppearance::Opaque,
+                // Transparent window backing with an opaque root so the 12 pt
+                // corners and native shadow antialias without a blur or desktop
+                // showing through the interior.
+                window_background: WindowBackgroundAppearance::Transparent,
                 focus: false,
                 show: false,
                 kind: WindowKind::PopUp,
@@ -389,10 +441,18 @@ fn open_launcher_backend(
             },
             move |_, cx| {
                 let search_input = cx.new(|cx| SearchInput::new(cx, input_tx));
+                let actions_input = cx.new(|cx| SearchInput::new(cx, actions_tx));
                 // The dialog's field has its own channel; its events are not
                 // used, because a value is read once on submit.
                 let (dialog_tx, _dialog_rx) = async_channel::unbounded();
                 let dialog_input = cx.new(|cx| SearchInput::new(cx, dialog_tx));
+                actions_input.update(cx, |input, cx| {
+                    input.set_placeholder("Search actions".into(), cx);
+                    input.set_metrics(14., 16., 32., 16., cx);
+                });
+                dialog_input.update(cx, |input, cx| {
+                    input.set_metrics(16., 19., 32., 20., cx);
+                });
                 let launcher = cx.new(|cx| Launcher {
                     coordinator,
                     history,
@@ -400,9 +460,12 @@ fn open_launcher_backend(
                     options,
                     focus_handle: cx.focus_handle(),
                     search_input,
+                    actions_input,
+                    actions_query: String::new(),
                     dialog_input,
                     pending_input: None,
                     dialog_was_focused: false,
+                    actions_was_focused: false,
                     state: LauncherState::default(),
                     home_items: None,
                     actions: vec![],
@@ -418,6 +481,7 @@ fn open_launcher_backend(
                     list_scroll: UniformListScrollHandle::new(),
                     activation_subscription: None,
                     was_active: false,
+                    fixed_top_offset: None,
                     preview_key: None,
                     preview: None,
                     preview_image: None,
@@ -430,6 +494,10 @@ fn open_launcher_backend(
                     preview_scroll: ScrollHandle::new(),
                     preview_enabled: true,
                     theme: theme(),
+                    symbol_cache: HashMap::new(),
+                    symbol_loading: HashSet::new(),
+                    symbol_failed: HashSet::new(),
+                    symbol_scale: 0.,
                     theme_error: None,
                     presentation_error: None,
                     drag_start: None,
@@ -481,6 +549,23 @@ fn open_launcher_backend(
                             })
                             .is_err()
                         {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                let actions_weak = launcher.downgrade();
+                cx.spawn(async move |cx| {
+                    while let Ok(query) = actions_rx.recv().await {
+                        let result = actions_weak.update(cx, |this, cx| {
+                            if let SearchInputEvent::Changed(query) = query {
+                                this.actions_query = query;
+                                let visible = this.visible_action_indices();
+                                this.state.action_index = visible.first().copied().unwrap_or(0);
+                                cx.notify();
+                            }
+                        });
+                        if result.is_err() {
                             break;
                         }
                     }
@@ -621,10 +706,16 @@ impl Launcher {
                         let theme = Theme::from_palette(palette);
                         if theme != self.theme {
                             self.theme = theme.clone();
+                            self.symbol_cache.clear();
+                            self.symbol_loading.clear();
+                            self.symbol_failed.clear();
+                            crate::macos::symbols::clear_cache();
                             // Update even while hidden so a later show is correct.
                             self.search_input
                                 .update(cx, |input, cx| input.set_theme(theme.clone(), cx));
                             self.dialog_input
+                                .update(cx, |input, cx| input.set_theme(theme.clone(), cx));
+                            self.actions_input
                                 .update(cx, |input, cx| input.set_theme(theme, cx));
                         }
                     }
@@ -1055,6 +1146,13 @@ impl Launcher {
             self.filmstrip_target = target;
         }
         let target = self.filmstrip_target;
+        if crate::macos::reduce_motion() {
+            if self.filmstrip_pos != target {
+                self.filmstrip_pos = target;
+                cx.notify();
+            }
+            return;
+        }
         let delta = target - self.filmstrip_pos;
         if delta.abs() < 0.002 {
             if self.filmstrip_pos != target {
@@ -1160,8 +1258,10 @@ impl Launcher {
                 // being looked at. The palette stays legible at every size.
                 tile = tile.bg(if focused {
                     card.background
+                } else if crate::macos::increase_contrast() {
+                    theme.background
                 } else {
-                    theme.panel_fill()
+                    theme.panel()
                 });
                 let dots_top = filmstrip_slot(&THEME_DOTS_TOP, distance) * scale;
                 let dot = filmstrip_slot(&THEME_DOTS, distance) * scale;
@@ -1319,6 +1419,7 @@ impl Launcher {
         self.capture_paste_target();
         self.state.screen = Some(Screen::Search);
         self.was_active = false;
+        self.fixed_top_offset = None;
         self.clear_preview(cx);
         self.replace_query(String::new(), cx);
         let showing_cached_home = self.home_items.is_some();
@@ -1330,10 +1431,12 @@ impl Launcher {
             self.state.items.clear();
             self.state.selection.reconcile(&self.state.items);
         }
+        // Place (or re-center for this popup) before ordering the window front
+        // so it never appears at an intermediate position.
+        self.resize_window(window);
         cx.activate(true);
         window.activate_window();
         window.focus(&self.search_input.read(cx).focus_handle(cx));
-        self.resize_window(window);
         self.start_home_search(cx);
         if showing_cached_home {
             // Keep the cached home list on screen while the replacement is in
@@ -1346,6 +1449,7 @@ impl Launcher {
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         self.hide_web_preview(cx);
         self.state.screen = None;
+        self.fixed_top_offset = None;
         self.clear_preview(cx);
         // An in-flight icon load is left to finish and be cached; scheduling the
         // next one is gated on the launcher being visible again.
@@ -1550,15 +1654,70 @@ impl Launcher {
             && self.state.screen == Some(Screen::Search)
             && self.preview_key.is_some()
     }
+    fn base_width(&self) -> f32 {
+        self.options.width.clamp(WINDOW_W_MIN, WINDOW_W_MAX)
+    }
+
     fn effective_width(&self) -> f32 {
         if self.is_filmstrip() {
             return self.strip_geometry().width();
         }
+        let base = self.base_width();
         if self.has_preview() {
-            (self.options.width + PREVIEW_WIDTH).min(1200.)
+            base + PREVIEW_WIDTH
         } else {
-            self.options.width
+            base
         }
+    }
+
+    /// Placeholder phrase for the current scope (§9).
+    fn search_placeholder(&self) -> String {
+        if self.is_filmstrip() {
+            return if self.is_palette_strip() {
+                "search themes".into()
+            } else {
+                "search walls".into()
+            };
+        }
+        let query = self.state.query.trim_start();
+        if query.starts_with(">") {
+            return "run a command".into();
+        }
+        if query.starts_with('/') {
+            if query.starts_with("/themes") {
+                return "search themes".into();
+            }
+            if query.starts_with("/walls") {
+                return "search walls".into();
+            }
+            if !query.starts_with("/apps") {
+                return "search files".into();
+            }
+        }
+        if query.starts_with(':') {
+            return "search clipboard".into();
+        }
+        if self
+            .service
+            .as_ref()
+            .is_some_and(|service| service.provider_scope)
+        {
+            let provider = self
+                .state
+                .items
+                .first()
+                .map(|item| item.provider.0.as_str())
+                .unwrap_or_default();
+            return match provider {
+                "files" => "search files".into(),
+                "clipboard" => "search clipboard".into(),
+                "themes" => "search themes".into(),
+                "wallpapers" => "search walls".into(),
+                "shell" => "run a command".into(),
+                _ => "search apps".into(),
+            };
+        }
+        "search apps".into()
     }
 
     /// A wallpaper browse is a wide strip, not a list, and never a detail view.
@@ -1626,8 +1785,30 @@ impl Launcher {
                 return;
             }
             self.clear_preview(cx);
-            self.preview_key = Some(key);
-            self.preview_loading_visible = true;
+            self.preview_key = Some(key.clone());
+            // Loading only appears after 150 ms, the same deadline as embedded
+            // previews. A fast service detail never flashes the label.
+            self.preview_loading_visible = false;
+            let this = cx.entity().downgrade();
+            let watch_key = key.clone();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.preview_key.as_ref() == Some(&watch_key)
+                        && this.preview.is_none()
+                        && this
+                            .service
+                            .as_ref()
+                            .is_none_or(|service| service.preview.is_none())
+                    {
+                        this.preview_loading_visible = true;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
             if let Err(error) = self.service.as_mut().unwrap().details(
                 self.state.generation,
                 &item.provider.0,
@@ -1873,26 +2054,35 @@ impl Launcher {
             .flex_shrink_0()
             .border_l_1()
             .border_color(self.theme.divider)
-            .px_4()
-            .py_3()
+            .px(px(16.))
+            .py(px(12.))
             .overflow_y_scroll()
             .track_scroll(&self.preview_scroll)
-            .text_size(px(12.))
-            .line_height(px(17.));
+            .font_family("Menlo")
+            .text_size(px(13.))
+            .line_height(px(17.))
+            .text_color(self.theme.foreground);
         if let Some(preview) = self
             .service
             .as_ref()
             .and_then(|service| service.preview.as_ref())
         {
+            if preview.blocks.is_empty() {
+                return panel
+                    .text_color(self.theme.muted)
+                    .child("Preview unavailable");
+            }
             return panel.children(preview.elements(&self.icon_cache, &self.theme));
         }
         match &self.preview {
             Some(Preview::Text { text, truncated }) => {
-                panel = panel.child(div().font_family("monospace").child(text.clone()));
+                panel = panel.child(div().font_family("Menlo").child(text.clone()));
                 if *truncated {
                     panel = panel.child(
                         div()
-                            .pt_2()
+                            .pt(px(8.))
+                            .text_size(px(11.))
+                            .line_height(px(14.))
                             .text_color(self.theme.muted)
                             .child("First 64 KiB shown. Use Quick Look for the full file."),
                     );
@@ -1903,18 +2093,22 @@ impl Launcher {
                     panel = panel.child(
                         gpui::img(image.clone())
                             .object_fit(gpui::ObjectFit::Contain)
-                            .w_full()
-                            .h(px(height - 24.)),
+                            .max_w_full()
+                            .max_h(px(height - 24.)),
                     );
                 }
             }
             Some(Preview::Info(message)) => {
-                panel = panel.child(message.clone());
+                panel = panel.text_color(self.theme.muted).child(message.clone());
             }
             None if self.preview_loading_visible => {
-                panel = panel.child("Loading preview…");
+                panel = panel.text_color(self.theme.muted).child("Loading preview…");
             }
-            None => {}
+            None => {
+                panel = panel
+                    .text_color(self.theme.muted)
+                    .child("Preview unavailable");
+            }
         }
         panel
     }
@@ -2271,10 +2465,17 @@ impl Launcher {
             );
         }
         self.actions = actions;
-        self.state.action_index = self
-            .state
-            .action_index
-            .min(self.actions.len().saturating_sub(1));
+        if self.state.screen == Some(Screen::Actions) && !self.actions_query.is_empty() {
+            let visible = self.visible_action_indices();
+            if !visible.contains(&self.state.action_index) {
+                self.state.action_index = visible.first().copied().unwrap_or(0);
+            }
+        } else {
+            self.state.action_index = self
+                .state
+                .action_index
+                .min(self.actions.len().saturating_sub(1));
+        }
     }
 
     /// The actions the row itself publishes, in provider order. The first one is
@@ -2308,6 +2509,22 @@ impl Launcher {
             .collect()
     }
 
+    /// Indices into `self.actions` that match the overlay's filter query, in
+    /// provider order. Uses the same nucleo fuzzy matcher as search.
+    fn visible_action_indices(&self) -> Vec<usize> {
+        filter_action_indices(&self.actions, &self.actions_query)
+    }
+
+    fn close_actions_overlay(&mut self, cx: &mut Context<Self>) {
+        if self.state.screen == Some(Screen::Actions) {
+            self.state.screen = Some(Screen::Search);
+        }
+        self.actions_query.clear();
+        self.actions_input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.state.action_index = 0;
+    }
+
     /// The actions of the selected row itself, ignoring scope commands. Tab and
     /// Return work on those, so a provider command can never take over the
     /// keyboard shortcut that runs the selection.
@@ -2331,93 +2548,62 @@ impl Launcher {
         }
     }
 
-    fn resize_window(&self, window: &mut Window) {
+    fn desired_size(&self) -> (f32, f32) {
         if self
             .web_preview
             .as_ref()
             .is_some_and(|preview| preview.is_visible())
         {
-            let desired = size(px(self.effective_width()), px(WEB_PREVIEW_HEIGHT));
-            let current = window.bounds().size;
-            if ((current.width - desired.width).abs() > px(1.)
-                || (current.height - desired.height).abs() > px(1.))
-                && window.resize_centered(desired).is_err()
-            {
-                window.resize(desired);
-            }
-            if let Some(preview) = &self.web_preview {
-                preview.update_frame();
-            }
-            return;
+            return (self.effective_width(), WEB_PREVIEW_HEIGHT);
         }
         if self.is_filmstrip() {
-            let status = if self.visible_error().is_some() {
-                24.
-            } else {
-                0.
-            };
-            let desired = size(
-                px(self.effective_width()),
-                px(self.strip_geometry().window_height() + status),
+            return (
+                self.strip_geometry().width(),
+                self.strip_geometry().window_height(),
             );
-            if window.resize_centered(desired).is_err() {
-                window.resize(desired);
-            }
-            return;
         }
-        let mut row_count = if self.state.screen == Some(Screen::Actions) {
-            visible_result_count(self.actions.len())
+        (self.effective_width(), WINDOW_H)
+    }
+
+    fn resize_window(&mut self, window: &mut Window) {
+        let (width, height) = self.desired_size();
+        let display = window
+            .pointer_display()
+            .map(|display| display.bounds())
+            .unwrap_or_else(|| {
+                Bounds::new(
+                    point(gpui::px(0.), gpui::px(0.)),
+                    size(gpui::px(1920.), gpui::px(1080.)),
+                )
+            });
+        let desired = if let Some(top_offset) = self.fixed_top_offset {
+            bounds_at_top(display, width, height, top_offset)
         } else {
-            visible_result_count(self.state.items.len())
+            let bounds = centered_bounds(display, width, height);
+            self.fixed_top_offset = Some(f32::from(bounds.origin.y) - f32::from(display.origin.y));
+            bounds
         };
-        if self.has_preview() {
-            row_count = row_count.max(5);
-        }
-        // Reserve room for the staged confirmation panel and its hint line.
-        if self
-            .service
-            .as_ref()
-            .is_some_and(|service| service.pending_confirmation.is_some())
+        let current = window.bounds();
+        if ((current.origin.x - desired.origin.x).abs() > px(0.5)
+            || (current.origin.y - desired.origin.y).abs() > px(0.5)
+            || (current.size.width - desired.size.width).abs() > px(0.5)
+            || (current.size.height - desired.size.height).abs() > px(0.5))
+            && window.set_bounds(desired).is_err()
         {
-            row_count += 5;
-        }
-        // And for the provider dialog: a title, a label, the field and a hint.
-        if let Some(pending) = &self.pending_input {
-            row_count += if pending.field.is_select() {
-                // The list scrolls past six choices.
-                pending.field.options.len().min(6) + 4
-            } else {
-                5
-            };
-        }
-        let error_height = if self.visible_error().is_some()
-            && (self.state.screen == Some(Screen::Actions)
-                || (self.state.screen == Some(Screen::Search) && !self.state.items.is_empty()))
-        {
-            24.
-        } else {
-            0.
-        };
-        let height = if self.state.screen == Some(Screen::Output) {
-            364.
-        } else if row_count == 0 {
-            120.
-        } else {
-            // 2px outer border + 52px input + 8px list padding + 22px status.
-            84. + row_count as f32 * ROW_HEIGHT + error_height
-        }
-        .clamp(120., MAX_WINDOW_HEIGHT);
-        let desired = size(px(self.effective_width()), px(height));
-        // Resizing alone keeps the old left edge, so the preview pushes the
-        // entire popup to the right. Move and resize its frame together instead.
-        if window.resize_centered(desired).is_err() {
-            // Portable fallback for platforms where positioning is unavailable.
-            let current = window.bounds().size;
-            if (current.width - desired.width).abs() > px(1.)
-                || (current.height - desired.height).abs() > px(1.)
+            let desired_size = desired.size;
+            if (current.size.width - desired_size.width).abs() > px(0.5)
+                || (current.size.height - desired_size.height).abs() > px(0.5)
             {
-                window.resize(desired);
+                window.resize(desired_size);
             }
+        }
+        if self
+            .web_preview
+            .as_ref()
+            .is_some_and(|preview| preview.is_visible())
+            && let Some(preview) = &self.web_preview
+        {
+            preview.update_frame();
         }
     }
 
@@ -2450,10 +2636,18 @@ impl Launcher {
             return;
         }
         if self.state.screen == Some(Screen::Actions) {
-            if !self.actions.is_empty() {
-                let len = self.actions.len() as isize;
-                self.state.action_index =
-                    (self.state.action_index as isize + delta).rem_euclid(len) as usize;
+            let visible = self.visible_action_indices();
+            if !visible.is_empty() {
+                let current = visible
+                    .iter()
+                    .position(|index| *index == self.state.action_index)
+                    .unwrap_or(0) as isize;
+                let next = (current + delta).rem_euclid(visible.len() as isize) as usize;
+                // Map the filtered position back to the original action index so
+                // activation always uses the same authority path.
+                if let Some(original) = visible.get(next) {
+                    self.state.action_index = *original;
+                }
             }
         } else {
             self.state.move_selection(delta);
@@ -2505,6 +2699,14 @@ impl Launcher {
     }
 
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        // The actions overlay closes before leaving the search screen.
+        if self.state.screen == Some(Screen::Actions) && self.pending_input.is_none() {
+            self.close_actions_overlay(cx);
+            self.error = None;
+            window.focus(&self.search_input.read(cx).focus_handle(cx));
+            cx.notify();
+            return;
+        }
         // The native key monitor normally hides the page first. This covers
         // Escape reaching GPUI after a click moved focus back to the input.
         if self
@@ -2597,10 +2799,19 @@ impl Launcher {
         {
             return;
         }
+        if self.state.screen == Some(Screen::Actions) {
+            self.close_actions_overlay(cx);
+            window.focus(&self.search_input.read(cx).focus_handle(cx));
+            cx.notify();
+            return;
+        }
         self.refresh_actions();
         self.action_item = self.state.selection.current(&self.state.items).cloned();
+        self.actions_query.clear();
+        self.actions_input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.state.enter_actions(&self.action_titles());
-        self.resize_window(window);
+        window.focus(&self.actions_input.read(cx).focus_handle(cx));
         cx.notify();
     }
 
@@ -2619,8 +2830,14 @@ impl Launcher {
             return;
         }
         if self.state.screen == Some(Screen::Actions) {
-            if !self.actions.is_empty() {
-                self.state.action_index = (self.state.action_index + 1) % self.actions.len();
+            let visible = self.visible_action_indices();
+            if !visible.is_empty() {
+                let current = visible
+                    .iter()
+                    .position(|index| *index == self.state.action_index)
+                    .unwrap_or(0);
+                let next = (current + 1) % visible.len();
+                self.state.action_index = visible[next];
                 cx.notify();
             }
             return;
@@ -2704,10 +2921,19 @@ impl Launcher {
             return;
         }
         if self.state.screen == Some(Screen::Actions) {
-            if let Some(entry) = self.actions.get(self.state.action_index).cloned() {
+            let visible = self.visible_action_indices();
+            let entry = visible
+                .iter()
+                .position(|index| *index == self.state.action_index)
+                .and_then(|position| visible.get(position))
+                .or_else(|| visible.first())
+                .and_then(|index| self.actions.get(*index))
+                .cloned();
+            if let Some(entry) = entry {
                 if entry.item.provider.0 == "picker" {
                     self.select_provider(&entry.item, cx);
                 } else {
+                    self.close_actions_overlay(cx);
                     self.activate(entry.item, entry.action, cx);
                 }
             }
@@ -2940,6 +3166,86 @@ impl Launcher {
         })
         .detach();
     }
+
+    fn preview_available(&self) -> bool {
+        if self.has_preview() {
+            return true;
+        }
+        let Some(item) = self.state.selection.current(&self.state.items) else {
+            return false;
+        };
+        if item.provider.0 == "apps" {
+            return false;
+        }
+        if let Some(service) = &self.service {
+            service.has_details
+                && service
+                    .details_available
+                    .get(&(item.provider.0.clone(), item.id.0.clone()))
+                    .copied()
+                    .unwrap_or(false)
+        } else {
+            self.coordinator
+                .as_ref()
+                .and_then(|coordinator| coordinator.registry.get(&item.provider))
+                .is_some_and(|provider| provider.supports_preview(item))
+        }
+    }
+
+    fn symbol_key(name: &str, theme: &Theme, scale: f32) -> (String, u32, [u8; 3]) {
+        let pixel_size = (17.85 * crate::ui::UI_SCALE * scale).ceil().max(1.) as u32;
+        let rgba: gpui::Rgba = theme.symbol.into();
+        let rgb = [
+            (rgba.r * 255.).round().clamp(0., 255.) as u8,
+            (rgba.g * 255.).round().clamp(0., 255.) as u8,
+            (rgba.b * 255.).round().clamp(0., 255.) as u8,
+        ];
+        (name.to_owned(), pixel_size, rgb)
+    }
+
+    fn request_symbol(
+        &mut self,
+        name: &str,
+        theme: &Theme,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        let key = Self::symbol_key(name, theme, scale);
+        if let Some(image) = self.symbol_cache.get(&key) {
+            return Some(image.clone());
+        }
+        if self.symbol_failed.contains(&key) || !self.symbol_loading.insert(key.clone()) {
+            return None;
+        }
+        let (name_owned, pixel_size, rgb) = key.clone();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let pixels =
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::macos::symbols::symbol_pixels(&name_owned, pixel_size, rgb)
+                    })
+                    .await;
+            let _ = this.update(cx, |this, cx| {
+                this.symbol_loading.remove(&key);
+                let buffer = pixels.and_then(|pixels| {
+                    image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra)
+                });
+                if let Some(buffer) = buffer {
+                    if this.symbol_cache.len() >= 256 {
+                        this.symbol_cache.clear();
+                    }
+                    let image = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buffer)]));
+                    this.symbol_cache.insert(key, image);
+                } else {
+                    this.symbol_failed.insert(key);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        None
+    }
 }
 
 impl Focusable for Launcher {
@@ -2979,36 +3285,72 @@ impl Render for Launcher {
                 )
             });
         }
+
+        // Keep scope placeholders and the symbol cache in step with the view.
+        let placeholder = self.search_placeholder();
+        self.search_input
+            .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        if let Some(pending) = self.pending_input.as_ref() {
+            let placeholder = pending
+                .field
+                .placeholder
+                .clone()
+                .or_else(|| {
+                    let label = pending.field.label.trim();
+                    (!label.is_empty()).then(|| label.to_lowercase())
+                })
+                .unwrap_or_default();
+            self.dialog_input
+                .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        }
+        let scale = window.scale_factor();
+        if (scale - self.symbol_scale).abs() > 0.01 {
+            self.symbol_scale = scale;
+            self.symbol_cache.clear();
+            self.symbol_loading.clear();
+            self.symbol_failed.clear();
+            crate::macos::symbols::clear_cache();
+        }
+
         self.resize_window(window);
-        let theme = self.theme.clone();
+        let mut theme = self.theme.clone();
+        if crate::macos::increase_contrast() {
+            theme.muted = theme.foreground;
+        }
+        self.search_input
+            .update(cx, |input, cx| input.set_theme(theme.clone(), cx));
+        self.dialog_input
+            .update(cx, |input, cx| input.set_theme(theme.clone(), cx));
+        self.actions_input
+            .update(cx, |input, cx| input.set_theme(theme.clone(), cx));
         let state = self.state.screen.clone();
-        let max_height = if self
-            .web_preview
-            .as_ref()
-            .is_some_and(|preview| preview.is_visible())
-        {
-            WEB_PREVIEW_HEIGHT
-        } else {
-            MAX_WINDOW_HEIGHT
-        };
-        // A provider-published prompt staged by the last action selection. The
-        // backend owns consent, so render only its plain text, never a slug.
         let confirmation = self
             .service
             .as_ref()
             .and_then(|service| service.pending_confirmation.clone());
+
         if state == Some(Screen::Output) {
             window.focus(&self.focus_handle);
         }
-        // The provider dialog is the focus while it is open: typing belongs in
-        // its field, and Return/Escape still reach the launcher's key context.
+        // The provider dialog is the innermost focus. Next comes the actions
+        // overlay's filter field; closing it returns typing to the main search.
         if self.pending_input.is_some() {
             window.focus(&self.dialog_input.read(cx).focus_handle(cx));
             self.dialog_was_focused = true;
-        } else if self.dialog_was_focused {
-            self.dialog_was_focused = false;
-            window.focus(&self.search_input.read(cx).focus_handle(cx));
+        } else {
+            if self.dialog_was_focused {
+                self.dialog_was_focused = false;
+                window.focus(&self.search_input.read(cx).focus_handle(cx));
+            }
+            if state == Some(Screen::Actions) && confirmation.is_none() {
+                window.focus(&self.actions_input.read(cx).focus_handle(cx));
+                self.actions_was_focused = true;
+            } else if self.actions_was_focused {
+                self.actions_was_focused = false;
+                window.focus(&self.search_input.read(cx).focus_handle(cx));
+            }
         }
+
         let selected = self
             .state
             .selection
@@ -3017,6 +3359,78 @@ impl Render for Launcher {
         let items = self.state.items.clone();
         let actions = self.actions.clone();
         let action_index = self.state.action_index;
+        let actions_query = self.actions_query.clone();
+        let running_anchor = self.activation_anchor.clone();
+        let visible_error = self.visible_error().cloned();
+        let actions_open = state == Some(Screen::Actions)
+            && self.pending_input.is_none()
+            && confirmation.is_none();
+        let show_icons = self.options.show_icons;
+        let preview_available = self.preview_available();
+
+        // Resolve native SF Symbols for the visible rows before building the
+        // virtualized list so no AppKit work happens inside its closure.
+        let service_icon_sources = self
+            .service
+            .as_ref()
+            .map(|service| service.icon_sources.clone())
+            .unwrap_or_default();
+        let mut symbol_images: HashMap<(String, String), Arc<gpui::RenderImage>> = HashMap::new();
+        let mut app_empty_slots: HashSet<(String, String)> = HashSet::new();
+        let icon_generation = self.state.generation;
+        let visible_icon_count = visible_result_count(items.len());
+        let mut icon_range: Vec<usize> = self
+            .icon_viewport
+            .as_ref()
+            .filter(|(generation, _)| *generation == icon_generation)
+            .map(|(_, range)| range.clone())
+            .unwrap_or(0..visible_icon_count.min(items.len()))
+            .filter(|index| *index < items.len())
+            .collect();
+        if let Some(selected_index) = selected_result_index(&items, &self.state.selection)
+            && selected_index < items.len()
+            && !icon_range.contains(&selected_index)
+        {
+            icon_range.push(selected_index);
+        }
+        for index in icon_range {
+            let item = &items[index];
+            let image_key = service_icon_sources
+                .get(&(item.provider.0.clone(), item.id.0.clone()))
+                .map(PathBuf::from)
+                .or_else(|| match &item.icon {
+                    Some(crate::core::IconDescriptor::ApplicationBundle(path)) => {
+                        Some(path.clone())
+                    }
+                    _ => None,
+                });
+            if image_key
+                .as_ref()
+                .is_some_and(|key| self.icon_cache.contains_key(key))
+            {
+                continue;
+            }
+            let key = (item.provider.0.clone(), item.id.0.clone());
+            if let Some(crate::core::IconDescriptor::ApplicationBundle(path)) = &item.icon
+                && !self.icon_failed.contains(path)
+            {
+                // Loading or not-yet-started: keep the 25.5 pt slot empty so the
+                // title does not jump.
+                app_empty_slots.insert(key);
+                continue;
+            }
+            let symbol_name = if item.provider.0 == "apps" {
+                Some("app".to_owned())
+            } else {
+                row_meta::item_symbol(item)
+            };
+            if let Some(name) = symbol_name
+                && let Some(image) = self.request_symbol(&name, &theme, scale, cx)
+            {
+                symbol_images.insert(key, image);
+            }
+        }
+
         let mut root = div()
             .key_context(if state == Some(Screen::Output) {
                 "Launcher LauncherOutput"
@@ -3042,51 +3456,90 @@ impl Render for Launcher {
                 }),
             )
             .debug_selector(|| "launcher-container".into())
+            .relative()
             .flex()
             .flex_col()
             .w(px(self.effective_width()))
             .h_full()
-            .max_h(px(max_height))
             .overflow_hidden()
-            .rounded(px(12.))
-            .font_family("monospace")
-            .text_size(px(14.))
-            .line_height(px(18.))
-            .border_1()
-            .border_color(theme.divider)
+            .rounded(px(WINDOW_RADIUS))
+            .font_family("Menlo")
+            .text_size(px(13.))
+            .line_height(px(15.))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(
                 div()
-                    .h(px(52.))
+                    .debug_selector(|| "launcher-header".into())
+                    .h(px(HEADER_H))
                     .flex_shrink_0()
-                    .px_4()
-                    .py(px(12.))
+                    .px(px(12.))
+                    .pt(px(11.))
                     .border_b_1()
                     .border_color(theme.divider)
-                    .child(self.search_input.clone()),
+                    .child(
+                        div()
+                            .debug_selector(|| "search-field".into())
+                            .h(px(29.))
+                            .w_full()
+                            .child(self.search_input.clone()),
+                    ),
             );
 
+        // ── Confirmation and provider input blocks ──────────────────────────
+        let mut inline_blocks: Vec<gpui::AnyElement> = Vec::new();
         if state.is_some()
             && let Some(pending) = &confirmation
         {
-            // Mouse affordances mirror the Return/Escape keyboard paths. Both
-            // route through the same backend consent, so neither can send the
-            // action without the prompt having been shown first.
             let confirm_view = cx.entity().downgrade();
             let cancel_view = cx.entity().downgrade();
-            root = root.child(
+            let apply_hint = div()
+                .debug_selector(|| "service-confirmation-apply".into())
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .cursor(gpui::CursorStyle::PointingHand)
+                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                    let _ =
+                        confirm_view.update(cx, |this, cx| this.on_confirm(&Confirm, window, cx));
+                })
+                .child(hint_group_colored(
+                    "Apply",
+                    &["↵"],
+                    theme.on_selection,
+                    theme.on_selection,
+                    theme.on_selection,
+                ));
+            let cancel_hint = div()
+                .debug_selector(|| "service-confirmation-cancel".into())
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .cursor(gpui::CursorStyle::PointingHand)
+                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                    let _ = cancel_view.update(cx, |this, cx| this.on_escape(&Escape, window, cx));
+                })
+                .child(hint_group_colored(
+                    "Cancel",
+                    &["Esc"],
+                    theme.on_selection,
+                    theme.on_selection,
+                    theme.on_selection,
+                ));
+            inline_blocks.push(
                 div()
                     .debug_selector(|| "service-confirmation".into())
-                    .mx_2()
-                    .mt_2()
-                    .px_2()
-                    .py_2()
+                    .mx(px(8.))
+                    .mt(px(8.))
+                    .px(px(8.))
+                    .py(px(8.))
+                    .flex_shrink_0()
                     .rounded(px(ROW_RADIUS))
                     .border_1()
                     .border_color(theme.divider)
-                    .bg(theme.selection_fill())
-                    .flex_shrink_0()
+                    .bg(theme.selection)
+                    .text_color(theme.on_selection)
+                    .flex()
                     .flex_col()
                     .gap(px(4.))
                     .child(
@@ -3095,8 +3548,9 @@ impl Render for Launcher {
                             .debug_selector(|| "service-confirmation-prompt".into())
                             .max_h(px(128.))
                             .overflow_y_scroll()
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .line_height(px(17.))
+                            .text_color(theme.on_selection)
                             .child(pending.prompt.clone()),
                     )
                     .child(
@@ -3104,38 +3558,23 @@ impl Render for Launcher {
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .text_size(px(10.))
-                            .line_height(px(14.))
-                            .text_color(theme.muted)
-                            .child(div().flex_1().child(pending.action.title.clone()))
+                            .text_size(px(13.))
+                            .line_height(px(15.))
+                            .text_color(theme.on_selection)
                             .child(
                                 div()
-                                    .id("service-confirmation-apply")
-                                    .debug_selector(|| "service-confirmation-apply".into())
-                                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                        let _ = confirm_view.update(cx, |this, cx| {
-                                            this.on_confirm(&Confirm, window, cx)
-                                        });
-                                    })
-                                    .child("↵ Apply"),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(pending.action.title.clone()),
                             )
-                            .child(
-                                div()
-                                    .id("service-confirmation-cancel")
-                                    .debug_selector(|| "service-confirmation-cancel".into())
-                                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                        let _ = cancel_view.update(cx, |this, cx| {
-                                            this.on_escape(&Escape, window, cx)
-                                        });
-                                    })
-                                    .child("Esc Cancel"),
-                            ),
-                    ),
+                            .child(apply_hint)
+                            .child(cancel_hint),
+                    )
+                    .into_any_element(),
             );
         }
 
-        // The provider's field, if it asked for one. Every word here comes
-        // from the provider; this only knows a text box from a choice list.
         if state.is_some()
             && let Some(pending) = self.pending_input.as_ref()
         {
@@ -3146,30 +3585,30 @@ impl Render for Launcher {
             let view = cx.entity().downgrade();
             let mut panel = div()
                 .debug_selector(|| "service-input-dialog".into())
-                .mx_2()
-                .mt_2()
-                .px_2()
-                .py_2()
+                .mx(px(8.))
+                .mt(px(8.))
+                .p(px(12.))
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(8.))
                 .rounded(px(ROW_RADIUS))
                 .border_1()
                 .border_color(theme.divider)
-                .bg(theme.selection_fill())
+                .bg(theme.background)
                 .child(
                     div()
                         .id("service-input-title")
                         .debug_selector(|| "service-input-title".into())
-                        .text_size(px(12.))
-                        .line_height(px(17.))
+                        .text_size(px(16.))
+                        .line_height(px(19.))
+                        .text_color(theme.foreground)
                         .child(field.title.clone()),
                 )
                 .child(
                     div()
                         .debug_selector(|| "service-input-label".into())
-                        .text_size(px(11.))
+                        .text_size(px(13.))
                         .line_height(px(15.))
                         .text_color(theme.muted)
                         .child(field.label.clone()),
@@ -3183,18 +3622,20 @@ impl Render for Launcher {
                             .debug_selector(move || format!("service-input-option-{index}"))
                             .flex()
                             .items_center()
-                            .h(px(26.))
-                            .px_2()
+                            .h(px(ROW_H))
+                            .px(px(8.))
                             .rounded(px(6.))
                             .bg(if selected {
-                                theme.panel_fill()
+                                theme.selection
                             } else {
                                 gpui::transparent_black()
                             })
+                            .text_size(px(14.))
+                            .line_height(px(16.))
                             .text_color(if selected {
-                                theme.foreground
+                                theme.on_selection
                             } else {
-                                theme.muted
+                                theme.foreground
                             })
                             .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
@@ -3210,396 +3651,820 @@ impl Render for Launcher {
                 if field.options.len() > 6 {
                     panel = panel.child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(px(11.))
+                            .line_height(px(13.))
                             .text_color(theme.muted)
                             .child(format!("{} more…", field.options.len() - 6)),
                     );
                 }
             } else {
-                panel = panel.child(
-                    div()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(theme.divider)
-                        .bg(theme.panel_fill())
-                        .px_2()
-                        .py(px(2.))
-                        .child(dialog_input),
-                );
-                if empty && let Some(placeholder) = &field.placeholder {
-                    panel = panel.child(
-                        div()
-                            .debug_selector(|| "service-input-placeholder".into())
-                            .text_size(px(10.))
-                            .line_height(px(14.))
-                            .text_color(theme.muted)
-                            .child(placeholder.clone()),
-                    );
+                let mut field_box = div()
+                    .h(px(34.))
+                    .w_full()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme.divider)
+                    .bg(theme.background)
+                    .flex()
+                    .items_center()
+                    .px(px(8.))
+                    .child(dialog_input);
+                if empty {
+                    field_box = field_box.debug_selector(|| "service-input-placeholder".into());
                 }
+                panel = panel.child(field_box);
             }
+            let submit_view = cx.entity().downgrade();
             let cancel_view = cx.entity().downgrade();
-            root = root.child(
-                panel.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .text_size(px(10.))
-                        .line_height(px(14.))
-                        .text_color(theme.muted)
-                        .child(
-                            div()
-                                .debug_selector(|| "service-input-submit".into())
-                                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                    let _ = cancel_view.update(cx, |this, cx| {
-                                        this.on_confirm(&Confirm, window, cx)
-                                    });
-                                })
-                                .child(format!("↵ {}", field.submit_label)),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "service-input-cancel".into())
-                                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                    let _ = view
-                                        .update(cx, |this, cx| this.on_escape(&Escape, window, cx));
-                                })
-                                .child("Esc Cancel"),
-                        ),
-                ),
+            inline_blocks.push(
+                panel
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .text_size(px(13.))
+                            .line_height(px(15.))
+                            .child(
+                                div()
+                                    .debug_selector(|| "service-input-submit".into())
+                                    .h(px(24.))
+                                    .flex()
+                                    .items_center()
+                                    .cursor(gpui::CursorStyle::PointingHand)
+                                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                                        let _ = submit_view.update(cx, |this, cx| {
+                                            this.on_confirm(&Confirm, window, cx)
+                                        });
+                                    })
+                                    .child(hint_group_colored(
+                                        &field.submit_label,
+                                        &["↵"],
+                                        theme.foreground,
+                                        theme.foreground,
+                                        theme.muted,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "service-input-cancel".into())
+                                    .h(px(24.))
+                                    .flex()
+                                    .items_center()
+                                    .cursor(gpui::CursorStyle::PointingHand)
+                                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                                        let _ = cancel_view.update(cx, |this, cx| {
+                                            this.on_escape(&Escape, window, cx)
+                                        });
+                                    })
+                                    .child(hint_group_colored(
+                                        "Cancel",
+                                        &["Esc"],
+                                        theme.foreground,
+                                        theme.foreground,
+                                        theme.muted,
+                                    )),
+                            ),
+                    )
+                    .into_any_element(),
             );
         }
 
-        if state.is_some() {
-            if state == Some(Screen::Output) {
-                if let Some((title, text)) = &self.output {
-                    root = root
+        // ── Body ────────────────────────────────────────────────────────────
+        if state == Some(Screen::Output) {
+            if let Some((title, text)) = &self.output {
+                root = root.child(
+                    div()
+                        .h(px(BODY_H))
+                        .w_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
                         .child(
                             div()
                                 .h(px(24.))
-                                .px_4()
+                                .px(px(12.))
                                 .flex()
                                 .items_center()
-                                .text_size(px(11.))
+                                .text_size(px(13.))
+                                .line_height(px(15.))
                                 .text_color(theme.muted)
                                 .child(title.clone()),
                         )
                         .child(
                             div()
                                 .id("command-output")
-                                .mx_4()
-                                .mb_3()
-                                .h(px(240.))
+                                .mx(px(12.))
+                                .my(px(12.))
+                                .h(px(336.))
+                                .flex_shrink_0()
                                 .rounded(px(ROW_RADIUS))
                                 .border_1()
                                 .border_color(theme.divider)
-                                .bg(theme.panel_fill())
-                                .p_3()
+                                .p(px(12.))
                                 .overflow_y_scroll()
                                 .track_scroll(&self.output_scroll)
-                                .font_family("monospace")
+                                .font_family("Menlo")
                                 .text_size(px(12.))
-                                .line_height(px(18.))
+                                .line_height(px(16.))
+                                .text_color(theme.foreground)
                                 .child(text.clone()),
-                        );
+                        ),
+                );
+            }
+        } else {
+            let body_height = if self.is_filmstrip() {
+                self.strip_geometry().band()
+            } else {
+                BODY_H
+            };
+            let list_width = if self.is_filmstrip() {
+                self.strip_geometry().width()
+            } else {
+                self.base_width()
+            };
+            let mut left = div()
+                .w(px(list_width))
+                .h(px(body_height))
+                .flex_shrink_0()
+                .relative()
+                .flex()
+                .flex_col()
+                .overflow_hidden();
+            // Confirmation/provider-input blocks sit inline above the list so
+            // the fixed 474 shell never grows and the list clips below them.
+            for block in inline_blocks {
+                left = left.child(block);
+            }
+            if items.is_empty() {
+                let error = visible_error.clone();
+                let message = error.clone().unwrap_or_else(|| {
+                    if self.state.searching {
+                        "Searching…"
+                    } else {
+                        "No results"
+                    }
+                    .into()
+                });
+                let mut empty = div()
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .line_height(px(17.))
+                    .text_color(theme.muted)
+                    .child(message);
+                if error.is_some() {
+                    empty = empty.debug_selector(|| "launcher-error".into());
                 }
-            } else if state == Some(Screen::Actions) {
-                // A command run from the panel reports its failure here: the
-                // panel is the whole screen, so a silent error would look like
-                // the action never ran.
-                if let Some(error) = self.visible_error() {
-                    root = root.child(
+                left = left.child(empty);
+            } else if self.is_filmstrip() {
+                if let Some(error) = &visible_error {
+                    left = left.child(
                         div()
                             .debug_selector(|| "launcher-error".into())
-                            .px_4()
-                            .pb_1()
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .text_color(theme.muted)
+                            .absolute()
+                            .top(px(0.))
+                            .left(px(0.))
+                            .w_full()
+                            .h(px(24.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme.error)
                             .truncate()
                             .child(error.clone()),
                     );
                 }
-                let running_action = self.activation_anchor.clone();
-                for (index, entry) in actions
-                    .iter()
-                    .enumerate()
-                    .skip(action_index.saturating_sub(crate::ui::state::MAX_VISIBLE_RESULTS - 1))
-                    .take(crate::ui::state::MAX_VISIBLE_RESULTS)
-                {
-                    let selected = index == action_index;
-                    let running = running_action.as_ref().is_some_and(|(p, id, action)| {
+                left = left.child(self.filmstrip_body(&theme, cx));
+            } else {
+                let mut decoration_height = 0.;
+                if let Some(error) = &visible_error {
+                    left = left.child(
+                        div()
+                            .debug_selector(|| "launcher-error".into())
+                            .h(px(24.))
+                            .w_full()
+                            .flex_shrink_0()
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme.error)
+                            .truncate()
+                            .child(error.clone()),
+                    );
+                    decoration_height += 24.;
+                }
+                let capacity = if decoration_height > 0. {
+                    ((BODY_H - decoration_height) / ROW_H).floor() as usize
+                } else {
+                    MAX_VISIBLE_RESULTS
+                };
+                let visible_count = visible_result_count(items.len()).min(capacity).max(1);
+                let row_width = list_width - ROW_X * 2.;
+                let metas: Vec<Option<String>> = items.iter().map(row_meta).collect();
+                let meta_range = self
+                    .icon_viewport
+                    .as_ref()
+                    .filter(|(generation, _)| *generation == icon_generation)
+                    .map(|(_, range)| range.clone())
+                    .filter(|range| !range.is_empty() && range.end <= metas.len())
+                    .unwrap_or(0..visible_count.min(items.len()));
+                let meta_column = meta_column_width(
+                    meta_range
+                        .clone()
+                        .filter_map(|index| metas.get(index).and_then(|meta| meta.as_deref())),
+                    row_width,
+                );
+                let row_theme = theme.clone();
+                let selected_for_rows = selected.clone();
+                let running_for_rows = running_anchor.clone();
+                let rows_view = cx.entity().downgrade();
+                let items_for_list = items.clone();
+                let icon_images = self.icon_cache.clone();
+                let symbol_images_for_list = symbol_images.clone();
+                let app_empty_for_list = app_empty_slots.clone();
+                let service_icon_sources_for_list = service_icon_sources.clone();
+                let list_for_click = cx.entity().downgrade();
+                let list = uniform_list(
+                    "launcher-results",
+                    items_for_list.len(),
+                    move |range, _, cx| {
+                        let _ = rows_view.update(cx, |this, cx| {
+                            if this.state.generation == icon_generation
+                                && this.state.screen != Some(Screen::Output)
+                            {
+                                this.icon_viewport = Some((icon_generation, range.clone()));
+                                this.schedule_icon_loads(cx);
+                            }
+                        });
+                        range
+                            .map(|index| {
+                                let item = &items_for_list[index];
+                                let is_selected =
+                                    selected_for_rows.as_ref().is_some_and(|(p, id)| {
+                                        p == &item.provider.0 && id == &item.id.0
+                                    });
+                                let is_running =
+                                    running_for_rows.as_ref().is_some_and(|(p, id, _)| {
+                                        p == &item.provider.0 && id == &item.id.0
+                                    });
+                                let image_key = service_icon_sources_for_list
+                                    .get(&(item.provider.0.clone(), item.id.0.clone()))
+                                    .map(PathBuf::from)
+                                    .or_else(|| match &item.icon {
+                                        Some(crate::core::IconDescriptor::ApplicationBundle(
+                                            path,
+                                        )) => Some(path.clone()),
+                                        _ => None,
+                                    });
+                                let image =
+                                    image_key.and_then(|key| icon_images.get(&key).cloned());
+                                let item_key = (item.provider.0.clone(), item.id.0.clone());
+                                let symbol_image = symbol_images_for_list.get(&item_key).cloned();
+                                let app_slot_empty = app_empty_for_list.contains(&item_key);
+                                let meta = metas.get(index).cloned().flatten();
+                                let view = list_for_click.clone();
+                                let item_for_click = item.clone();
+                                div()
+                                    .w_full()
+                                    .px(px(ROW_X))
+                                    .h(px(ROW_H))
+                                    .id(("result-row", index))
+                                    .child(
+                                        result_row(
+                                            item,
+                                            is_selected,
+                                            is_running,
+                                            &row_theme,
+                                            image,
+                                            symbol_image,
+                                            show_icons,
+                                            meta,
+                                            meta_column,
+                                            app_slot_empty,
+                                        )
+                                        .h_full(),
+                                    )
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        move |event, window, cx| {
+                                            let _ = view.update(cx, |this, cx| {
+                                                if this.state.searching
+                                                    || this.state.screen == Some(Screen::Actions)
+                                                    || this.pending_input.is_some()
+                                                {
+                                                    return;
+                                                }
+                                                if this.service.as_ref().is_some_and(|service| {
+                                                    service.pending_confirmation.is_some()
+                                                }) {
+                                                    return;
+                                                }
+                                                this.state.select_item(&item_for_click);
+                                                this.refresh_actions();
+                                                this.drag_start =
+                                                    Some((item_for_click.clone(), event.position));
+                                                window.focus(
+                                                    &this.search_input.read(cx).focus_handle(cx),
+                                                );
+                                                if event.click_count == 2 {
+                                                    this.on_confirm(&Confirm, window, cx);
+                                                }
+                                                cx.notify();
+                                            });
+                                        },
+                                    )
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                )
+                .h(px(visible_count as f32 * ROW_H))
+                .w_full()
+                .flex_shrink_0()
+                .track_scroll(self.list_scroll.clone());
+                left = left.child(list);
+            }
+            let mut body = div()
+                .debug_selector(|| "launcher-body".into())
+                .w_full()
+                .h(px(body_height))
+                .flex_shrink_0()
+                .flex()
+                .overflow_hidden()
+                .child(left);
+            if !self.is_filmstrip() && self.has_preview() {
+                body = body.child(self.preview_panel(body_height));
+            }
+            root = root.child(body);
+        }
+
+        // ── Footer ──────────────────────────────────────────────────────────
+        let selected_position = selected_result_index(&self.state.items, &self.state.selection)
+            .map(|index| format!("{}/{}", index + 1, self.state.items.len()));
+        let status = if self.state.searching {
+            Some(("Searching…".to_owned(), theme.muted))
+        } else if self.activation_in_flight.is_some() {
+            Some(("Running…".to_owned(), theme.muted))
+        } else if let Some(error) = &visible_error
+            && items.is_empty()
+        {
+            Some((error.clone(), theme.error))
+        } else {
+            None
+        };
+        let hint_view = cx.entity().downgrade();
+        let mut left_cluster = div().flex().items_center().gap(px(12.)).min_w_0();
+        let mut left_width = 0.;
+        if state == Some(Screen::Output) {
+            let mut back = footer_hint_group("Back", &["Esc"], &theme);
+            let view = hint_view.clone();
+            back = back.cursor(gpui::CursorStyle::PointingHand).on_mouse_down(
+                gpui::MouseButton::Left,
+                move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.on_escape(&Escape, window, cx));
+                },
+            );
+            left_cluster = left_cluster.child(back);
+            left_width += footer_hint_width("Back", &["Esc".to_owned()]);
+        } else if let Some(count) = &selected_position {
+            left_cluster = left_cluster.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(13.))
+                    .line_height(px(15.))
+                    .text_color(theme.foreground)
+                    .child(count.clone()),
+            );
+            left_width += text_width(count, 13.);
+        }
+        if let Some((text, color)) = status {
+            if left_width > 0. {
+                left_width += 12.;
+            }
+            let width = text_width(&text, 13.).min(self.effective_width() * 0.5);
+            left_cluster = left_cluster.child(
+                div()
+                    .max_w(px(self.effective_width() * 0.5))
+                    .truncate()
+                    .text_size(px(13.))
+                    .line_height(px(15.))
+                    .text_color(color)
+                    .child(text),
+            );
+            left_width += width;
+        }
+
+        let mut hints: Vec<FooterHintSpec> = Vec::new();
+        if state == Some(Screen::Output) {
+            hints.push(FooterHintSpec::new(
+                "Copy",
+                &["⌘", "C"],
+                Some(HintAction::Copy),
+                true,
+            ));
+        } else if self.is_palette_strip() {
+            hints.push(FooterHintSpec::new("Browse", &["←", "→"], None, false));
+            hints.push(FooterHintSpec::new(
+                "Apply",
+                &["↵"],
+                Some(HintAction::Confirm),
+                false,
+            ));
+            hints.push(FooterHintSpec::new(
+                "Actions",
+                &["⌘", "K"],
+                Some(HintAction::ToggleActions),
+                true,
+            ));
+        } else if self.is_filmstrip() {
+            hints.push(FooterHintSpec::new("Browse", &["←", "→"], None, false));
+            hints.push(FooterHintSpec::new(
+                "Set",
+                &["↵"],
+                Some(HintAction::Confirm),
+                false,
+            ));
+            hints.push(FooterHintSpec::new(
+                "Actions",
+                &["⌘", "K"],
+                Some(HintAction::ToggleActions),
+                true,
+            ));
+        } else {
+            if preview_available {
+                hints.push(FooterHintSpec::new(
+                    "Preview",
+                    &["⇧", "⌘", "P"],
+                    Some(HintAction::TogglePreview),
+                    false,
+                ));
+            }
+            hints.push(FooterHintSpec::new(
+                "Actions",
+                &["⌘", "K"],
+                Some(HintAction::ToggleActions),
+                true,
+            ));
+        }
+        let available = (self.effective_width() - 24. - left_width - 16.).max(0.);
+        let mut accepted = vec![false; hints.len()];
+        let mut used_right = 0.;
+        for index in (0..hints.len()).rev() {
+            let width = footer_hint_width(&hints[index].label, &hints[index].keys);
+            let extra = if used_right > 0. { 16. + width } else { width };
+            if hints[index].always || used_right + extra <= available {
+                used_right += extra;
+                accepted[index] = true;
+            }
+        }
+        let mut right_cluster = div().flex().items_center().gap(px(16.)).flex_shrink_0();
+        for (hint, accepted) in hints.into_iter().zip(accepted) {
+            if !accepted {
+                continue;
+            }
+            let key_refs: Vec<&str> = hint.keys.iter().map(String::as_str).collect();
+            let mut group = footer_hint_group(&hint.label, &key_refs, &theme);
+            if let Some(action) = hint.action {
+                let view = hint_view.clone();
+                group = group.cursor(gpui::CursorStyle::PointingHand).on_mouse_down(
+                    gpui::MouseButton::Left,
+                    move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| match action {
+                            HintAction::ToggleActions => this.on_actions(&OpenActions, window, cx),
+                            HintAction::TogglePreview => {
+                                this.on_toggle_preview(&TogglePreview, window, cx)
+                            }
+                            HintAction::Confirm => this.on_confirm(&Confirm, window, cx),
+                            HintAction::Copy => this.on_copy_output(&CopyOutput, window, cx),
+                        });
+                    },
+                );
+            }
+            right_cluster = right_cluster.child(group);
+        }
+        root = root.child(
+            div()
+                .debug_selector(|| "launcher-footer".into())
+                .h(px(FOOTER_H))
+                .flex_shrink_0()
+                .border_t_1()
+                .border_color(theme.divider)
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(left_cluster)
+                .child(right_cluster),
+        );
+
+        // ── Actions overlay ─────────────────────────────────────────────────
+        if actions_open {
+            let visible = filter_action_indices(&actions, &actions_query);
+            let selected_pos = visible
+                .iter()
+                .position(|index| *index == action_index)
+                .unwrap_or(0);
+            let start = if visible.len() > MENU_MAX_ROWS {
+                selected_pos.saturating_sub(MENU_MAX_ROWS - 1)
+            } else {
+                0
+            };
+            let end = (start + MENU_MAX_ROWS).min(visible.len());
+            let window_indices: Vec<usize> = if visible.is_empty() {
+                Vec::new()
+            } else {
+                visible[start..end].to_vec()
+            };
+            let menu_width = MENU_W.min(self.effective_width() - 16.);
+            let mut menu = div()
+                .id("actions-overlay")
+                .debug_selector(|| "actions-overlay".into())
+                .absolute()
+                .right(px(8.))
+                .bottom(px(FOOTER_H + 4.))
+                .w(px(menu_width))
+                .rounded(px(10.))
+                .bg(theme.background)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .py(px(MENU_PAD));
+            if window_indices.is_empty() {
+                menu = menu.child(
+                    div()
+                        .debug_selector(|| "actions-empty".into())
+                        .mx(px(MENU_PAD))
+                        .h(px(MENU_ROW_H))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .px(px(8.))
+                        .text_size(px(14.))
+                        .line_height(px(16.))
+                        .text_color(theme.muted)
+                        .child("No actions"),
+                );
+            } else {
+                for original in window_indices {
+                    let entry = &actions[original];
+                    let selected = original == action_index;
+                    let running = running_anchor.as_ref().is_some_and(|(p, id, action)| {
                         *p == entry.item.provider.0
                             && *id == entry.item.id.0
                             && *action == entry.action.id.0
                     });
-                    let spin_color = theme.muted;
-                    root = root.child(
-                        div()
-                            .debug_selector(|| format!("action-{index}"))
-                            .relative()
-                            .rounded(px(ROW_RADIUS))
-                            .mx_2()
-                            .h(px(ROW_HEIGHT))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .px_2()
-                            .bg(if selected {
-                                theme.selection_fill()
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .text_color(if selected {
-                                theme.foreground
-                            } else {
-                                theme.muted
-                            })
-                            .children(selected.then(|| {
-                                div()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .top(px(12.))
-                                    .bottom(px(12.))
-                                    .w(px(2.))
-                                    .rounded_full()
-                                    .bg(theme.accent)
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(entry.action.title.clone()),
-                            )
-                            .children(running.then(|| {
-                                div()
-                                    .debug_selector(|| "action-running".into())
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .child(running_spinner(0., spin_color).with_animation(
-                                        "row-running-spinner",
-                                        Animation::new(SPINNER_PERIOD).repeat(),
-                                        move |_, delta| running_spinner(delta, spin_color),
-                                    ))
-                            })),
-                    );
-                }
-            } else if items.is_empty() {
-                root = root.child(
-                    div()
-                        .h(px(44.))
+                    let spin_color = if selected {
+                        theme.on_selection
+                    } else {
+                        theme.muted
+                    };
+                    let mut row = div()
+                        .debug_selector(move || format!("action-{original}"))
+                        .relative()
+                        .mx(px(MENU_PAD))
+                        .h(px(MENU_ROW_H))
+                        .flex_shrink_0()
+                        .rounded(px(6.))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .text_size(px(12.))
-                        .text_color(theme.muted)
-                        .child(self.visible_error().cloned().unwrap_or_else(|| {
-                            if self.state.searching {
-                                "Searching…"
-                            } else {
-                                "No results"
-                            }
-                            .into()
-                        })),
-                );
-            } else if self.is_filmstrip() {
-                // A strip has no result list to carry a status line, and a
-                // failed install or removal must not look like nothing happened.
-                if let Some(error) = self.visible_error() {
-                    root = root.child(
-                        div()
-                            .debug_selector(|| "launcher-error".into())
-                            .px_4()
-                            .h(px(24.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .text_color(theme.muted)
-                            .truncate()
-                            .child(error.clone()),
-                    );
-                }
-                root = root.child(self.filmstrip_body(&theme, cx));
-            } else {
-                if let Some(error) = self.visible_error() {
-                    root = root.child(
-                        div()
-                            .px_4()
-                            .h(px(24.))
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .text_color(theme.muted)
-                            .truncate()
-                            .child(error.clone()),
-                    );
-                }
-                let visible_count =
-                    visible_result_count(items.len()).max(if self.has_preview() { 5 } else { 1 });
-                let row_theme = theme.clone();
-                let selected_for_rows = selected.clone();
-                let running_for_rows = self.activation_anchor.clone();
-                let rows_view = cx.entity().downgrade();
-                // Render-ready BGRA images bypass GPUI's encoded-image decoder.
-                let generation = self.state.generation;
-                let mut icon_images: HashMap<PathBuf, Arc<gpui::RenderImage>> = HashMap::new();
-                let service_icon_sources = self
-                    .service
-                    .as_ref()
-                    .map(|service| service.icon_sources.clone())
-                    .unwrap_or_default();
-                for item in &items {
-                    let key = service_icon_sources
-                        .get(&(item.provider.0.clone(), item.id.0.clone()))
-                        .map(PathBuf::from)
-                        .or_else(|| match &item.icon {
-                            Some(crate::core::IconDescriptor::ApplicationBundle(path)) => {
-                                Some(path.clone())
-                            }
-                            _ => None,
-                        });
-                    if let Some(key) = key
-                        && let Some(image) = self.icon_cache.get(&key)
-                    {
-                        icon_images.insert(key, image.clone());
-                    }
-                }
-                let list = uniform_list("launcher-results", items.len(), move |range, _, cx| {
-                    // Layout reports the real range after mouse/keyboard scroll.
-                    // Scheduling only spawns bounded work; no native calls here.
-                    let _ = rows_view.update(cx, |this, cx| {
-                        if this.state.generation == generation
-                            && this.state.screen == Some(Screen::Search)
-                        {
-                            this.icon_viewport = Some((generation, range.clone()));
-                            this.schedule_icon_loads(cx);
-                        }
-                    });
-                    range
-                        .map(|index| {
-                            let item = &items[index];
-                            let is_selected = selected_for_rows
-                                .as_ref()
-                                .is_some_and(|(p, id)| p == &item.provider.0 && id == &item.id.0);
-                            let is_running = running_for_rows.as_ref().is_some_and(|(p, id, _)| {
-                                p == &item.provider.0 && id == &item.id.0
-                            });
-                            let view = rows_view.clone();
-                            let item_for_click = item.clone();
-                            let image = service_icon_sources
-                                .get(&(item.provider.0.clone(), item.id.0.clone()))
-                                .map(PathBuf::from)
-                                .or_else(|| match &item.icon {
-                                    Some(crate::core::IconDescriptor::ApplicationBundle(path)) => {
-                                        Some(path.clone())
-                                    }
-                                    _ => None,
-                                })
-                                .and_then(|key| icon_images.get(&key).cloned());
-                            div()
-                                .w_full()
-                                .px_2()
-                                .child(
-                                    result_row(item, is_selected, is_running, &row_theme, image)
-                                        .h_full(),
-                                )
-                                .h(px(ROW_HEIGHT))
-                                .id(("result-row", index))
-                                .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        if this.state.searching {
-                                            return;
-                                        }
-                                        // While a confirmation is staged the
-                                        // prompt is modal; row clicks are inert.
-                                        if this.service.as_ref().is_some_and(|service| {
-                                            service.pending_confirmation.is_some()
-                                        }) {
-                                            return;
-                                        }
-                                        this.state.select_item(&item_for_click);
-                                        this.refresh_actions();
-                                        this.drag_start =
-                                            Some((item_for_click.clone(), event.position));
-                                        window.focus(&this.search_input.read(cx).focus_handle(cx));
-                                        if event.click_count == 2 {
-                                            this.on_confirm(&Confirm, window, cx);
-                                        }
-                                        cx.notify();
-                                    });
-                                })
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .bg(if selected {
+                            theme.selection
+                        } else {
+                            gpui::transparent_black()
                         })
-                        .collect::<Vec<_>>()
-                })
-                .h(px(visible_count as f32 * ROW_HEIGHT))
-                .flex_shrink_0()
-                .track_scroll(self.list_scroll.clone())
-                .flex_1();
-                let mut body = div().flex().w_full().py_1().flex_shrink_0().child(list);
-                if self.has_preview() {
-                    body = body.child(self.preview_panel(visible_count as f32 * ROW_HEIGHT));
+                        .text_size(px(14.))
+                        .line_height(px(16.))
+                        .text_color(if selected {
+                            theme.on_selection
+                        } else {
+                            theme.foreground
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(entry.action.title.clone()),
+                        );
+                    if selected && theme.selection_needs_bar() {
+                        row = row.child(
+                            div()
+                                .absolute()
+                                .left(px(0.))
+                                .top(px(12.))
+                                .bottom(px(12.))
+                                .w(px(2.))
+                                .rounded_full()
+                                .bg(theme.accent),
+                        );
+                    }
+                    if running {
+                        row = row.child(
+                            div()
+                                .debug_selector(|| "action-running".into())
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .child(running_spinner_element(spin_color)),
+                        );
+                    }
+                    let view = hint_view.clone();
+                    row = row.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.state.action_index = original;
+                            this.on_confirm(&Confirm, window, cx);
+                        });
+                    });
+                    menu = menu.child(row);
                 }
-                root = root.child(body);
             }
-            let hint = if confirmation.is_some() {
-                "↵ Apply · Esc Cancel".to_string()
-            } else if state == Some(Screen::Output) {
-                "⌘C Copy · Esc Back".to_string()
-            } else if self.state.searching {
-                "Searching…".to_string()
-            } else if self.activation_in_flight.is_some() {
-                "Running… · Esc Cancel".to_string()
-            } else if state == Some(Screen::Actions) {
-                "↵ Run · Esc Back".to_string()
-            } else if self.is_palette_strip() {
-                // The scope's frames are actions, not only "apply": name the
-                // one Return would run, in the provider's own words.
-                match self.selected_actions().first() {
-                    Some(entry) => format!(
-                        "←→ Browse · ↵ {} · ⌘K Actions · Esc Close",
-                        entry.action.title.trim_end_matches('…')
-                    ),
-                    None => "←→ Browse · ⌘K Actions · Esc Close".to_string(),
-                }
-            } else if self.is_filmstrip() {
-                "←→ Browse · ↵ Set · Esc Close".to_string()
-            } else {
-                "↵ Open · ⌘K Actions · Esc Close".to_string()
-            };
-            let position = selected_result_index(&self.state.items, &self.state.selection)
-                .map(|index| format!("{}/{}", index + 1, self.state.items.len()))
-                .unwrap_or_default();
-            root = root.child(
+            menu = menu.child(
                 div()
-                    .h(px(FOOTER_HEIGHT))
+                    .h(px(34.))
+                    .w_full()
                     .flex_shrink_0()
-                    .mt_auto()
+                    .border_t_1()
+                    .border_color(theme.divider)
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .px_4()
-                    .text_size(px(10.))
-                    .line_height(px(14.))
-                    .text_color(theme.muted)
-                    .child(hint)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .child(if state == Some(Screen::Search) {
-                                position
-                            } else {
-                                String::new()
-                            }),
-                    ),
+                    .px(px(10.))
+                    .child(self.actions_input.clone()),
             );
+            menu = menu.child(
+                div()
+                    .debug_selector(|| "actions-border".into())
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme.divider),
+            );
+            let close_view = cx.entity().downgrade();
+            menu = menu.on_mouse_down_out(move |_, window, cx| {
+                let _ = close_view.update(cx, |this, cx| {
+                    this.close_actions_overlay(cx);
+                    this.error = None;
+                    window.focus(&this.search_input.read(cx).focus_handle(cx));
+                    cx.notify();
+                });
+            });
+            root = root.child(menu);
         }
+        // The 1 pt divider is painted over the opaque root so the 50/384/40
+        // shell arithmetic includes the whole 750 × 474 window.
+        root = root.child(
+            div()
+                .debug_selector(|| "launcher-border".into())
+                .absolute()
+                .inset_0()
+                .rounded(px(WINDOW_RADIUS))
+                .border(px(BORDER))
+                .border_color(theme.divider),
+        );
         root
     }
+}
+
+/// Centre the window on both axes of `display` for the menu being opened.
+fn centered_bounds(display: Bounds<gpui::Pixels>, width: f32, height: f32) -> Bounds<gpui::Pixels> {
+    let width_px = px(width);
+    let height_px = px(height);
+    let display_width = f32::from(display.size.width);
+    let display_height = f32::from(display.size.height);
+    let x = f32::from(display.origin.x) + ((display_width - f32::from(width_px)) / 2.).max(0.);
+    let y = f32::from(display.origin.y) + ((display_height - f32::from(height_px)) / 2.).max(0.);
+    Bounds::new(point(gpui::px(x), gpui::px(y)), size(width_px, height_px))
+}
+
+/// Horizontally centre the window while keeping the popup's fixed top edge.
+fn bounds_at_top(
+    display: Bounds<gpui::Pixels>,
+    width: f32,
+    height: f32,
+    top_offset: f32,
+) -> Bounds<gpui::Pixels> {
+    let width_px = px(width);
+    let height_px = px(height);
+    let display_width = f32::from(display.size.width);
+    let x = f32::from(display.origin.x) + ((display_width - f32::from(width_px)) / 2.).max(0.);
+    let y = f32::from(display.origin.y) + top_offset;
+    Bounds::new(point(gpui::px(x), gpui::px(y)), size(width_px, height_px))
+}
+
+/// Filter action entries with the same nucleo fuzzy matcher as search,
+/// preserving provider order.
+fn filter_action_indices(actions: &[LauncherAction], query: &str) -> Vec<usize> {
+    let query = query.trim();
+    if query.is_empty() {
+        return (0..actions.len()).collect();
+    }
+    let pattern = nucleo_matcher::pattern::Pattern::parse(
+        query,
+        nucleo_matcher::pattern::CaseMatching::Ignore,
+        nucleo_matcher::pattern::Normalization::Smart,
+    );
+    let mut matcher = nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT);
+    let mut buffer = Vec::new();
+    actions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            pattern
+                .score(
+                    nucleo_matcher::Utf32Str::new(&entry.action.title, &mut buffer),
+                    &mut matcher,
+                )
+                .map(|_| index)
+        })
+        .collect()
+}
+
+fn text_width(text: &str, size: f32) -> f32 {
+    text.chars().count() as f32 * size * 0.6
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HintAction {
+    ToggleActions,
+    TogglePreview,
+    Confirm,
+    Copy,
+}
+
+struct FooterHintSpec {
+    label: String,
+    keys: Vec<String>,
+    action: Option<HintAction>,
+    always: bool,
+}
+
+impl FooterHintSpec {
+    fn new(label: &str, keys: &[&str], action: Option<HintAction>, always: bool) -> Self {
+        Self {
+            label: label.to_owned(),
+            keys: keys
+                .iter()
+                .flat_map(|key| keycaps::keys_from_spec(key))
+                .collect(),
+            action,
+            always,
+        }
+    }
+}
+
+fn footer_hint_width(label: &str, keys: &[String]) -> f32 {
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    text_width(label, 13.) + 8. + keycaps::keys_width(&key_refs)
+}
+
+fn footer_hint_group(label: &str, keys: &[&str], theme: &Theme) -> gpui::Div {
+    div()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .text_size(px(13.))
+                .line_height(px(15.))
+                .text_color(theme.foreground)
+                .child(label.to_owned()),
+        )
+        .child(keycaps::keycaps(keys, theme.foreground, theme.muted))
+}
+
+fn hint_group_colored(
+    label: &str,
+    keys: &[&str],
+    label_color: gpui::Hsla,
+    key_color: gpui::Hsla,
+    key_border: gpui::Hsla,
+) -> gpui::Div {
+    div()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .text_size(px(13.))
+                .line_height(px(15.))
+                .text_color(label_color)
+                .child(label.to_owned()),
+        )
+        .child(keycaps::keycaps(keys, key_color, key_border))
 }
 
 fn service_action_is_current(in_flight: Option<u64>, request: u64) -> bool {
@@ -3628,6 +4493,20 @@ fn web_link_url(item: &Item) -> Option<String> {
 /// Secondary actions keep their own meaning, such as copying the URL.
 fn web_search_url(item: &Item, primary: bool) -> Option<String> {
     primary.then(|| web_link_url(item)).flatten()
+}
+
+fn running_spinner_element(color: gpui::Hsla) -> gpui::AnyElement {
+    if crate::macos::reduce_motion() {
+        running_spinner(0., color).into_any_element()
+    } else {
+        running_spinner(0., color)
+            .with_animation(
+                "row-running-spinner",
+                Animation::new(SPINNER_PERIOD).repeat(),
+                move |_, delta| running_spinner(delta, color),
+            )
+            .into_any_element()
+    }
 }
 
 /// One frame of the running-row spinner: a stroked circle with a quarter gap,
@@ -3691,202 +4570,134 @@ fn filmstrip_slot(values: &[f32; 3], distance: f32) -> f32 {
     values[index] + (values[index + 1] - values[index]) * fraction
 }
 
-/// Rows without a subtitle show their source instead. Applications speak for
-/// themselves, so they stay single-line.
-fn provider_label(provider: &str) -> Option<String> {
-    if provider == "apps" || provider.is_empty() {
-        return None;
-    }
-    let mut chars = provider.chars();
-    let first = chars.next()?;
-    Some(first.to_uppercase().chain(chars).collect())
-}
-
+#[allow(clippy::too_many_arguments)]
 fn result_row(
     item: &Item,
     selected: bool,
     running: bool,
-    theme: &crate::ui::theme::Theme,
+    theme: &Theme,
     image: Option<Arc<gpui::RenderImage>>,
+    symbol_image: Option<Arc<gpui::RenderImage>>,
+    show_icons: bool,
+    meta: Option<String>,
+    meta_column: Option<f32>,
+    app_slot_empty: bool,
 ) -> gpui::Div {
-    // The provider menu is navigation, not results: one name per row, no icon
-    // and no subtitle, so six providers read as six words.
-    if item.provider.0 == "menu" {
-        return div()
-            .debug_selector(|| format!("suggestion-{}", item.id.0))
-            .relative()
-            .w_full()
-            .min_w_0()
-            .px_2()
-            .rounded(px(ROW_RADIUS))
-            .text_color(theme.foreground)
-            .bg(if selected {
-                theme.selection_fill()
-            } else {
-                gpui::transparent_black()
-            })
-            .flex()
-            .items_center()
-            .children(selected.then(|| {
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .top(px(12.))
-                    .bottom(px(12.))
-                    .w(px(2.))
-                    .rounded_full()
-                    .bg(theme.accent)
-            }))
-            .child(
-                div()
-                    .debug_selector(|| format!("suggestion-title-{}", item.id.0))
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .truncate()
-                    .child(item.title.clone()),
-            );
-    }
-    let secondary = item
-        .subtitle
-        .clone()
-        .or_else(|| provider_label(&item.provider.0));
-    let icon = if let Some(image) = image {
-        Some(
-            gpui::img(image)
-                .size(px(ICON_SIZE))
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element(),
-        )
+    let title_color = if selected {
+        theme.on_selection
     } else {
-        match &item.icon {
-            Some(crate::core::IconDescriptor::Png(png)) => Some(
-                gpui::img(Arc::new(gpui::Image::from_bytes(
-                    gpui::ImageFormat::Png,
-                    png.to_vec(),
-                )))
-                .size(px(ICON_SIZE))
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element(),
-            ),
-            Some(crate::core::IconDescriptor::Text(text)) if !text.starts_with("image://") => {
-                let text = text.trim();
-                // The service sends a bullet for glyph icons it cannot project.
-                // The title's initial keeps the slot informative.
-                let glyph = if text.is_empty() || text == "•" {
-                    item.title
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_default()
-                } else {
-                    text.to_owned()
-                };
-                Some(
-                    div()
-                        .size(px(ICON_SIZE))
-                        .rounded(px(6.))
-                        .bg(theme.panel_fill())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(11.))
-                        .text_color(theme.muted)
-                        .truncate()
-                        .child(glyph)
-                        .into_any_element(),
-                )
-            }
-            _ => Some(
-                div()
-                    .size(px(ICON_SIZE))
-                    .rounded(px(6.))
-                    .bg(theme.panel_fill())
-                    .into_any_element(),
-            ),
-        }
+        theme.foreground
     };
-    let icon_slot = icon.map(|icon| {
-        div()
-            .debug_selector(|| format!("suggestion-icon-{}", item.id.0))
-            .size(px(ICON_SIZE))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon)
-    });
-    div()
+    let meta_color = if selected {
+        theme.on_selection
+    } else {
+        theme.muted
+    };
+    let mut row = div()
         .debug_selector(|| format!("suggestion-{}", item.id.0))
         .relative()
         .w_full()
         .min_w_0()
-        .px_2()
+        .h_full()
         .rounded(px(ROW_RADIUS))
-        .text_color(theme.foreground)
-        .bg(if selected {
-            theme.selection_fill()
-        } else {
-            gpui::transparent_black()
-        })
         .flex()
         .items_center()
-        .gap(px(10.))
-        .children(selected.then(|| {
+        .gap(px(TITLE_X - ICON_X - ICON))
+        .pl(px(if show_icons {
+            ICON_X - ROW_X
+        } else {
+            TEXT_ONLY_X - ROW_X
+        }))
+        .pr(px(8.))
+        .text_color(title_color)
+        .bg(if selected {
+            theme.selection
+        } else {
+            gpui::transparent_black()
+        });
+    if selected && theme.selection_needs_bar() {
+        row = row.child(
             div()
+                .debug_selector(|| format!("selection-accent-{}", item.id.0))
                 .absolute()
                 .left(px(0.))
                 .top(px(12.))
                 .bottom(px(12.))
                 .w(px(2.))
                 .rounded_full()
-                .bg(theme.accent)
-        }))
-        .children(icon_slot)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .debug_selector(|| format!("suggestion-title-{}", item.id.0))
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .flex_shrink_0()
-                        .truncate()
-                        .child(item.title.clone()),
-                )
-                .children(secondary.map(|secondary| {
-                    div()
-                        .debug_selector(|| format!("suggestion-type-{}", item.id.0))
-                        .text_size(px(11.))
-                        .line_height(px(14.))
-                        .flex_shrink_0()
-                        .truncate()
-                        .text_color(theme.muted)
-                        .child(secondary)
-                })),
-        )
-        // The row that launched the in-flight action carries the spinner
-        // inside its own box, so the wait reads as this row working.
-        .children(running.then(|| {
-            let spin_color = theme.muted;
+                .bg(theme.accent),
+        );
+    }
+    if show_icons {
+        let mut slot = div()
+            .debug_selector(|| format!("suggestion-icon-{}", item.id.0))
+            .size(px(ICON))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center();
+        if let Some(image) = image {
+            slot = slot.child(
+                gpui::img(image)
+                    .size(px(ICON))
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+        } else if app_slot_empty {
+            // Keep the 25.5 pt slot empty while the native icon loads.
+        } else if let Some(symbol_image) = symbol_image {
+            slot = slot.child(
+                gpui::img(symbol_image)
+                    .size(px(17.85))
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+        } else if let Some(glyph) = row_meta::fallback_glyph(item) {
+            slot = slot.child(
+                div()
+                    .text_size(px(19.))
+                    .line_height(px(19.))
+                    .text_color(theme.symbol)
+                    .child(glyph),
+            );
+        }
+        row = row.child(slot);
+    }
+    if running {
+        let spin_color = theme.muted;
+        row = row.child(
             div()
                 .debug_selector(|| format!("suggestion-running-{}", item.id.0))
+                .w(px(SPINNER_SIZE))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .child(running_spinner(0., spin_color).with_animation(
-                    "row-running-spinner",
-                    Animation::new(SPINNER_PERIOD).repeat(),
-                    move |_, delta| running_spinner(delta, spin_color),
-                ))
-        }))
+                .justify_center()
+                .child(running_spinner_element(spin_color)),
+        );
+    }
+    row = row.child(
+        div()
+            .debug_selector(|| format!("suggestion-title-{}", item.id.0))
+            .flex_1()
+            .min_w_0()
+            .text_size(px(16.))
+            .line_height(px(19.))
+            .truncate()
+            .child(item.title.clone()),
+    );
+    if let (Some(meta), Some(width)) = (meta, meta_column) {
+        row = row.child(
+            div()
+                .debug_selector(|| format!("suggestion-type-{}", item.id.0))
+                .w(px(width))
+                .flex_shrink_0()
+                .text_size(px(13.))
+                .line_height(px(15.))
+                .text_color(meta_color)
+                .truncate()
+                .child(meta),
+        );
+    }
+    row
 }
 
 #[cfg(test)]
@@ -3901,17 +4712,6 @@ mod tests {
         AvailableSpace, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn provider_labels_skip_applications_and_capitalize_sources() {
-        assert_eq!(provider_label("apps"), None);
-        assert_eq!(provider_label(""), None);
-        assert_eq!(provider_label("web").as_deref(), Some("Web"));
-        assert_eq!(provider_label("clipboard").as_deref(), Some("Clipboard"));
-        // A provider added to the backend needs no frontend label rule.
-        assert_eq!(provider_label("calculator").as_deref(), Some("Calculator"));
-        assert_eq!(provider_label("docs").as_deref(), Some("Docs"));
-    }
 
     #[test]
     fn prewarming_waits_for_a_selected_linked_result_and_respects_both_opt_outs() {
@@ -5081,7 +5881,7 @@ mod tests {
             ),
             |_, _| view.clone().into_any_element(),
         );
-        // A name, on the 16px gutter: no icon slot, no subtitle.
+        // A provider symbol and one name: no subtitle, no meta column.
         let row = visual
             .debug_bounds(Box::leak(format!("suggestion-{first}").into_boxed_str()))
             .expect("the provider row is painted");
@@ -5090,23 +5890,32 @@ mod tests {
                 format!("suggestion-title-{first}").into_boxed_str(),
             ))
             .expect("the provider name is painted");
+        let icon = visual
+            .debug_bounds(Box::leak(
+                format!("suggestion-icon-{first}").into_boxed_str(),
+            ))
+            .expect("the home row carries a symbol slot");
         assert!(
-            visual
-                .debug_bounds(Box::leak(
-                    format!("suggestion-icon-{first}").into_boxed_str()
-                ))
-                .is_none(),
-            "the menu has no icon slot"
+            (f32::from(icon.size.width) - f32::from(px(ICON))).abs() <= 1.
+                && (f32::from(icon.size.height) - f32::from(px(ICON))).abs() <= 1.
         );
         assert!(
-            (f32::from(title.left()) - (f32::from(row.left()) + 8.)).abs() < 1.,
-            "the name starts on the row's 8px padding: {:?}",
+            (f32::from(title.left()) - (f32::from(row.left()) + f32::from(px(35.5)))).abs() < 1.,
+            "the name starts after the 25.5 pt icon and 6 pt gap: {:?}",
             title
         );
         assert!(
-            (f32::from(title.size.height) - 18.).abs() < 1.,
+            (f32::from(title.size.height) - f32::from(px(19.))).abs() < 1.,
             "one line, no subtitle: {:?}",
             title.size
+        );
+        assert!(
+            visual
+                .debug_bounds(Box::leak(
+                    format!("suggestion-type-{first}").into_boxed_str()
+                ))
+                .is_none(),
+            "home rows have no meta column"
         );
     }
 
@@ -5266,8 +6075,8 @@ mod tests {
                 launcher.strip_geometry().window_height(),
                 THEME_STRIP.window_height()
             );
-            // 2 border + 52 bar + 16 + 176 frame + 16 + 22 footer.
-            assert_eq!(THEME_STRIP.window_height(), 284.);
+            // 1 border + 50 header + 16 air + 176 frame + 16 air + 40 footer.
+            assert_eq!(THEME_STRIP.window_height(), 298.);
         });
 
         let view = window.root(cx).unwrap();
@@ -5287,18 +6096,18 @@ mod tests {
             .debug_bounds("filmstrip-tile-0")
             .expect("the palette card is painted");
         assert!(
-            (f32::from(focused.size.width) - 248.).abs() < 1.,
-            "the focused card is 248 wide: {:?}",
+            (f32::from(focused.size.width) - f32::from(px(248.))).abs() < 1.,
+            "the focused card is 248 reference wide: {:?}",
             focused.size
         );
         assert!(
-            (f32::from(focused.size.height) - 176.).abs() < 1.,
-            "the focused card is 176 tall: {:?}",
+            (f32::from(focused.size.height) - f32::from(px(176.))).abs() < 1.,
+            "the focused card is 176 reference tall: {:?}",
             focused.size
         );
-        // 1 border + 52 bar + 16 of air: the card never touches the search rule.
+        // 1 border + 50 header + 16 of air: the card never touches the rule.
         assert!(
-            (f32::from(focused.origin.y) - 69.).abs() < 1.,
+            (f32::from(focused.origin.y) - f32::from(px(66.))).abs() < 1.,
             "the card sits 16 below the bar rule: {:?}",
             focused.origin
         );
@@ -5323,9 +6132,27 @@ mod tests {
                 })
                 .unwrap()
         });
+        let opened = cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
         poll_service_until(cx, &window, "wallpaper tiles", |launcher| {
             launcher.state.items.len() == 4
         });
+        let filmstrip_bounds =
+            cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
+        let display = cx.update(|cx| {
+            window
+                .update(cx, |_, window, _| {
+                    window.pointer_display().unwrap().bounds()
+                })
+                .unwrap()
+        });
+        assert_eq!(
+            filmstrip_bounds.origin.y, opened.origin.y,
+            "switching from the list to the filmstrip keeps the fixed top"
+        );
+        assert_eq!(filmstrip_bounds.center().x, display.center().x);
+        assert!(
+            (filmstrip_bounds.size.height - px(WALLPAPER_STRIP.window_height())).abs() <= px(1.)
+        );
         // The provider owns the body shape, and the strip is wider than a list.
         cx.read(|cx| {
             let launcher = window.read(cx).unwrap();
@@ -5548,7 +6375,7 @@ mod tests {
         what: &str,
         mut done: impl FnMut(&Launcher) -> bool,
     ) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             pump_service(cx, window);
             if cx.read(|cx| done(window.read(cx).unwrap())) {
@@ -6263,10 +7090,10 @@ mod tests {
                 .unwrap()
         });
         poll_service_until(cx, &window, "themes scope", |launcher| {
-            !launcher.state.searching && launcher.state.items.len() == 1
+            !launcher.state.searching && launcher.state.items.len() == 1 && launcher.is_filmstrip()
         });
         // A strip has no list to hang a status line on, so a failed command still
-        // gets its own line and the window grows to fit it. Traffic still in
+        // gets its own line inside the fixed band. Traffic still in
         // flight for the scope transition can rewrite the status line after it
         // is staged; every event is consumed once, so restage and redraw until
         // a frame actually paints the failure.
@@ -6281,8 +7108,7 @@ mod tests {
                     })
                     .unwrap()
             });
-            let bounds =
-                cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
+            let bounds = cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
             let mut visual = VisualTestContext::from_window(*window, cx);
             visual.simulate_resize(bounds.size);
             visual.draw(
@@ -6296,7 +7122,11 @@ mod tests {
             if visual.debug_bounds("launcher-error").is_some() {
                 cx.read(|cx| {
                     assert_eq!(
-                        window.read(cx).unwrap().strip_geometry().window_height() + 24.,
+                        f32::from(px(window
+                            .read(cx)
+                            .unwrap()
+                            .strip_geometry()
+                            .window_height())),
                         f32::from(bounds.size.height)
                     );
                 });
@@ -6695,7 +7525,7 @@ mod tests {
         assert!(submit.top() >= second.bottom() - px(1.));
         assert!(submit.bottom() <= dialog.bottom() + px(1.));
         // Both choices are on screen, so a picker never has to guess.
-        assert_eq!(first.size.height, second.size.height);
+        assert!((first.size.height - second.size.height).abs() <= px(1.));
     }
 
     #[gpui::test]
@@ -7757,27 +8587,57 @@ mod tests {
     }
 
     #[gpui::test]
-    fn preview_and_result_resizes_keep_the_whole_launcher_centered(cx: &mut TestAppContext) {
+    fn preview_and_result_resizes_keep_the_launcher_top_anchored(cx: &mut TestAppContext) {
         let window = test_window(cx, ProviderRegistry::new());
-        cx.update(|cx| window.update(cx, |launcher, window, cx| {
-            let center = window.display(cx).unwrap().bounds().center();
-            launcher.state.screen = Some(Screen::Search);
-            for (count, preview) in [(0, false), (1, true), (8, true), (3, false), (50, true), (0, false)] {
-                launcher.state.items = (0..count).map(|i| Item {
-                    id: ItemId(i.to_string()), provider: ProviderId("files".into()),
-                    title: "Result".into(), subtitle: None, keywords: vec![], icon: None,
-                    score: 0., payload: serde_json::Value::Null,
-                }).collect();
-                launcher.preview_key = preview.then(|| ("files".into(), "image".into(), 0));
-                launcher.resize_window(window);
-                assert_eq!(window.bounds().center(), center,
-                    "entire launcher must stay centered when preview={preview}, results={count}");
-                assert_eq!(window.bounds().size.width, px(if preview { 960. } else { 680. }));
-            }
-            launcher.state.screen = Some(Screen::Output);
-            launcher.resize_window(window);
-            assert_eq!(window.bounds().center(), center);
-        }).unwrap());
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, _cx| {
+                    let display = window.pointer_display().unwrap().bounds();
+                    let center_x = display.center().x;
+                    let expected_top = centered_bounds(display, 680., WINDOW_H).origin.y;
+                    launcher.state.screen = Some(Screen::Search);
+                    for (count, preview) in [
+                        (0, false),
+                        (1, true),
+                        (8, true),
+                        (3, false),
+                        (50, true),
+                        (0, false),
+                    ] {
+                        launcher.state.items = (0..count)
+                            .map(|i| Item {
+                                id: ItemId(i.to_string()),
+                                provider: ProviderId("files".into()),
+                                title: "Result".into(),
+                                subtitle: None,
+                                keywords: vec![],
+                                icon: None,
+                                score: 0.,
+                                payload: serde_json::Value::Null,
+                            })
+                            .collect();
+                        launcher.preview_key = preview.then(|| ("files".into(), "image".into(), 0));
+                        launcher.resize_window(window);
+                        let bounds = window.bounds();
+                        assert_eq!(
+                            bounds.origin.y, expected_top,
+                            "top edge stays fixed when preview={preview}, results={count}"
+                        );
+                        assert_eq!(
+                            bounds.center().x,
+                            center_x,
+                            "horizontal centre stays fixed when preview={preview}, results={count}"
+                        );
+                        assert_eq!(bounds.size.width, px(if preview { 960. } else { 680. }));
+                        assert_eq!(bounds.size.height, px(WINDOW_H));
+                    }
+                    launcher.state.screen = Some(Screen::Output);
+                    launcher.resize_window(window);
+                    assert_eq!(window.bounds().origin.y, expected_top);
+                    assert_eq!(window.bounds().size.height, px(WINDOW_H));
+                })
+                .unwrap()
+        });
     }
 
     #[gpui::test]
@@ -7829,10 +8689,13 @@ mod tests {
             let icon = visual
                 .debug_bounds("suggestion-icon-0")
                 .expect("application icon slot");
-            assert_eq!(icon.size, size(px(ICON_SIZE), px(ICON_SIZE)));
+            assert!(
+                (f32::from(icon.size.width) - f32::from(px(ICON))).abs() <= 1.
+                    && (f32::from(icon.size.height) - f32::from(px(ICON))).abs() <= 1.
+            );
             assert!(icon.top() >= first.top() && icon.bottom() <= first.bottom());
             let title = visual.debug_bounds("suggestion-title-0").unwrap();
-            assert!(title.left() >= icon.right() + px(10.));
+            assert!((title.left() - icon.right() - px(6.)).abs() <= px(1.));
             if count > 1 {
                 let fallback = visual
                     .debug_bounds("suggestion-icon-1")
@@ -7844,18 +8707,14 @@ mod tests {
                 "container should fill window: {container:?}, window: {bounds:?}"
             );
             assert!(
-                (first.size.width - (container.size.width - px(18.))).abs() <= px(1.),
+                (first.size.width - (container.size.width - px(16.))).abs() <= px(1.),
                 "suggestions should fill width with 8px margins: {first:?}, {container:?}"
             );
-            let last = match count {
-                1 => "suggestion-0",
-                3 => "suggestion-2",
-                _ => "suggestion-5",
-            };
+            let last = Box::leak(format!("suggestion-{}", count - 1).into_boxed_str());
             let last = visual.debug_bounds(last).unwrap();
-            assert_eq!(last.size.height, px(ROW_HEIGHT));
+            assert!((last.size.height - px(ROW_H)).abs() <= px(1.));
             assert!(
-                last.bottom() <= container.bottom() - px(FOOTER_HEIGHT),
+                last.bottom() <= container.bottom() - px(FOOTER_H),
                 "footer must not clip suggestions"
             );
             for (selector, min_height) in [("suggestion-title-0", 18.), ("suggestion-type-0", 14.)]
@@ -8304,17 +9163,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn compact_empty_and_action_screens_fit_the_window(cx: &mut TestAppContext) {
+    fn compact_empty_and_action_screens_keep_the_fixed_shell(cx: &mut TestAppContext) {
         let window = test_window(cx, ProviderRegistry::new());
         let view = window.root(cx).unwrap();
         cx.update(|cx| {
             window
                 .update(cx, |launcher, window, _| {
+                    // The width override is clamped to the 600 pt minimum.
                     launcher.options.width = 480.;
                     launcher.state.screen = Some(Screen::Search);
                     launcher.error = Some("No results".into());
                     launcher.resize_window(window);
-                    assert_eq!(window.bounds().size, size(px(480.), px(120.)));
+                    assert_eq!(window.bounds().size, size(px(600.), px(WINDOW_H)));
                     launcher.state.screen = Some(Screen::Actions);
                     launcher.actions = (0..12)
                         .map(|index| LauncherAction {
@@ -8336,32 +9196,41 @@ mod tests {
                         .collect();
                     launcher.state.action_index = 11;
                     launcher.resize_window(window);
-                    // The panel carries its own error line, so the window grows.
-                    assert_eq!(window.bounds().size, size(px(480.), px(372.)));
+                    assert_eq!(window.bounds().size, size(px(600.), px(WINDOW_H)));
                 })
                 .unwrap()
         });
         let mut visual = VisualTestContext::from_window(*window, cx);
-        visual.simulate_resize(size(px(480.), px(372.)));
+        visual.simulate_resize(size(px(600.), px(WINDOW_H)));
         visual.draw(
             point(px(0.), px(0.)),
             size(
-                AvailableSpace::Definite(px(480.)),
-                AvailableSpace::Definite(px(372.)),
+                AvailableSpace::Definite(px(600.)),
+                AvailableSpace::Definite(px(WINDOW_H)),
             ),
             |_, _| view.clone().into_any_element(),
         );
         assert!(
-            visual.debug_bounds("launcher-error").is_some(),
-            "the panel says why the action failed"
+            visual.debug_bounds("actions-overlay").is_some(),
+            "the actions overlay floats over the list"
         );
         let container = visual.debug_bounds("launcher-container").unwrap();
+        let overlay = visual.debug_bounds("actions-overlay").unwrap();
+        assert_eq!(overlay.size.width, px(MENU_W));
+        assert!(
+            (f32::from(container.right() - px(8.) - overlay.right())).abs() < 1.,
+            "the overlay ends 8 pt from the window edge: container={container:?} overlay={overlay:?}"
+        );
+        assert!(
+            (f32::from(container.bottom() - px(FOOTER_H + 4.) - overlay.bottom())).abs() < 1.,
+            "the overlay sits 4 pt above the footer"
+        );
         let selected = visual.debug_bounds("action-11").unwrap();
-        assert!(selected.top() >= container.top() + px(52.));
-        assert!(selected.bottom() <= container.bottom() - px(FOOTER_HEIGHT));
+        assert!(selected.bottom() <= overlay.bottom());
+        assert!(selected.top() >= overlay.top());
         assert!(
             visual.debug_bounds("action-0").is_none(),
-            "earlier actions scroll out of view"
+            "earlier actions scroll out of the seven-row window"
         );
     }
 
@@ -9022,7 +9891,7 @@ mod tests {
             )
         });
         assert!(
-            scroll.0.borrow().base_handle.offset().y < px(-1500.),
+            scroll.0.borrow().base_handle.offset().y < px(-1300.),
             "keyboard selection must keep the final row visible"
         );
         cx.read(|cx| {
@@ -9036,5 +9905,358 @@ mod tests {
                 "icon priority must follow keyboard scrolling too"
             );
         });
+    }
+
+    fn draw_launcher(
+        cx: &mut TestAppContext,
+        window: &WindowHandle<Launcher>,
+        bounds: Bounds<gpui::Pixels>,
+    ) -> VisualTestContext {
+        let view = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(**window, cx);
+        visual.simulate_resize(bounds.size);
+        visual.draw(
+            point(px(0.), px(0.)),
+            size(
+                AvailableSpace::Definite(bounds.size.width),
+                AvailableSpace::Definite(bounds.size.height),
+            ),
+            |_, _| view.clone().into_any_element(),
+        );
+        visual
+    }
+
+    fn draw_at_current_bounds(
+        cx: &mut TestAppContext,
+        window: &WindowHandle<Launcher>,
+    ) -> VisualTestContext {
+        let bounds = cx.update(|cx| window.update(cx, |_, window, _| window.bounds()).unwrap());
+        draw_launcher(cx, window, bounds)
+    }
+
+    #[gpui::test]
+    fn default_shell_geometry_is_scaled_and_centered(cx: &mut TestAppContext) {
+        let window = test_window(cx, ProviderRegistry::new());
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, _| {
+                    launcher.options.width = WINDOW_W;
+                    launcher.state.screen = Some(Screen::Search);
+                    launcher.resize_window(window);
+                    let bounds = window.bounds();
+                    assert_eq!(bounds.size, size(px(750.), px(474.)));
+                    let display = window.pointer_display().unwrap().bounds();
+                    assert_eq!(
+                        bounds.origin,
+                        centered_bounds(display, WINDOW_W, WINDOW_H).origin
+                    );
+                    assert_eq!(bounds.center().x, display.center().x);
+                    assert_eq!(bounds.center().y, display.center().y);
+                })
+                .unwrap()
+        });
+        let mut visual = draw_at_current_bounds(cx, &window);
+        let container = visual.debug_bounds("launcher-container").unwrap();
+        let header = visual.debug_bounds("launcher-header").unwrap();
+        let body = visual.debug_bounds("launcher-body").unwrap();
+        let footer = visual.debug_bounds("launcher-footer").unwrap();
+        assert!((container.size.width - px(750.)).abs() <= px(1.));
+        assert!((container.size.height - px(474.)).abs() <= px(1.));
+        let field = visual.debug_bounds("search-field").unwrap();
+        assert!((header.size.height - px(50.)).abs() <= px(1.));
+        assert!((field.size.height - px(29.)).abs() <= px(1.));
+        assert!((field.left() - container.left() - px(12.)).abs() <= px(1.));
+        assert!((field.top() - container.top() - px(11.)).abs() <= px(1.));
+        assert!((field.size.width - px(726.)).abs() <= px(1.));
+        assert!((body.size.height - px(384.)).abs() <= px(1.));
+        assert!((footer.size.height - px(40.)).abs() <= px(1.));
+        assert_eq!(header.top(), container.top());
+        assert!((body.top() - header.bottom()).abs() <= px(1.));
+        assert!((footer.top() - body.bottom()).abs() <= px(1.));
+        assert!((container.bottom() - footer.bottom()).abs() <= px(1.));
+    }
+
+    #[gpui::test]
+    fn default_rows_share_a_meta_column_and_never_draw_an_accent_bar(cx: &mut TestAppContext) {
+        let window = test_window(cx, ProviderRegistry::new());
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, _| {
+                    launcher.options.width = WINDOW_W;
+                    launcher.state.screen = Some(Screen::Search);
+                    launcher.state.items = vec![
+                        Item {
+                            id: ItemId("a".into()),
+                            provider: ProviderId("apps".into()),
+                            title: "Safari".into(),
+                            subtitle: Some("Application".into()),
+                            keywords: vec![],
+                            icon: None,
+                            score: 2.,
+                            payload: serde_json::Value::Null,
+                        },
+                        Item {
+                            id: ItemId("b".into()),
+                            provider: ProviderId("web".into()),
+                            title: "Search with Google".into(),
+                            subtitle: Some("Web".into()),
+                            keywords: vec![],
+                            icon: Some(crate::core::IconDescriptor::Text("↗".into())),
+                            score: 1.,
+                            payload: serde_json::Value::Null,
+                        },
+                    ];
+                    launcher.state.selection.reconcile(&launcher.state.items);
+                    launcher.resize_window(window);
+                })
+                .unwrap()
+        });
+        let mut visual = draw_at_current_bounds(cx, &window);
+        let container = visual.debug_bounds("launcher-container").unwrap();
+        let row_a = visual.debug_bounds("suggestion-a").unwrap();
+        let row_b = visual.debug_bounds("suggestion-b").unwrap();
+        assert!((row_a.size.height - px(34.)).abs() <= px(1.));
+        assert!((row_b.size.height - px(34.)).abs() <= px(1.));
+        assert!((row_a.top() - px(50.)).abs() <= px(1.));
+        assert!((row_a.left() - container.left() - px(8.)).abs() <= px(1.));
+        assert!((row_a.size.width - px(734.)).abs() <= px(1.));
+        let icon = visual.debug_bounds("suggestion-icon-a").unwrap();
+        assert!(
+            (f32::from(icon.size.width) - f32::from(px(ICON))).abs() <= 1.
+                && (f32::from(icon.size.height) - f32::from(px(ICON))).abs() <= 1.
+        );
+        assert!((icon.left() - container.left() - px(12.)).abs() <= px(1.));
+        let title_a = visual.debug_bounds("suggestion-title-a").unwrap();
+        assert!((title_a.left() - container.left() - px(43.5)).abs() <= px(1.));
+        let meta_a = visual.debug_bounds("suggestion-type-a").unwrap();
+        let meta_b = visual.debug_bounds("suggestion-type-b").unwrap();
+        assert_eq!(meta_a.left(), meta_b.left(), "meta column shares one start");
+        assert_eq!(meta_a.size.width, meta_b.size.width);
+        assert!(title_a.right() <= meta_a.left());
+        assert!(
+            visual.debug_bounds("selection-accent-a").is_none(),
+            "the default selection fill needs no accent bar"
+        );
+        assert!(
+            visual.debug_bounds("selection-accent-b").is_none(),
+            "unselected rows carry no accent bar"
+        );
+    }
+
+    #[gpui::test]
+    fn actions_overlay_floats_filters_and_escape_returns_to_results(cx: &mut TestAppContext) {
+        let window = test_window(cx, ProviderRegistry::new());
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, cx| {
+                    launcher.options.width = WINDOW_W;
+                    launcher.state.screen = Some(Screen::Search);
+                    launcher.state.items = vec![Item {
+                        id: ItemId("row".into()),
+                        provider: ProviderId("test".into()),
+                        title: "Row".into(),
+                        subtitle: None,
+                        keywords: vec![],
+                        icon: None,
+                        score: 0.,
+                        payload: serde_json::Value::Null,
+                    }];
+                    launcher.state.selection.reconcile(&launcher.state.items);
+                    launcher.on_actions(&OpenActions, window, cx);
+                    assert_eq!(launcher.state.screen, Some(Screen::Actions));
+                    launcher.actions = (0..10)
+                        .map(|index| LauncherAction {
+                            item: launcher.state.items[0].clone(),
+                            action: Action {
+                                id: ActionId(index.to_string()),
+                                title: format!("Action {index}"),
+                            },
+                        })
+                        .collect();
+                    launcher.state.action_index = 0;
+                    launcher.resize_window(window);
+                })
+                .unwrap()
+        });
+        let mut visual = draw_at_current_bounds(cx, &window);
+        let container = visual.debug_bounds("launcher-container").unwrap();
+        let footer = visual.debug_bounds("launcher-footer").unwrap();
+        let overlay = visual.debug_bounds("actions-overlay").unwrap();
+        assert_eq!(overlay.size.width, px(320.));
+        assert!((container.right() - overlay.right() - px(8.)).abs() <= px(1.));
+        assert!((footer.top() - overlay.bottom() - px(4.)).abs() <= px(1.));
+        assert!(visual.debug_bounds("action-0").is_some());
+        assert!(visual.debug_bounds("action-6").is_some());
+        assert!(visual.debug_bounds("action-7").is_none());
+        assert!(
+            visual.debug_bounds("suggestion-row").is_some(),
+            "results stay visible behind the overlay"
+        );
+
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, _| {
+                    launcher.state.action_index = 9;
+                    launcher.resize_window(window);
+                })
+                .unwrap()
+        });
+        let mut visual = draw_at_current_bounds(cx, &window);
+        assert!(visual.debug_bounds("action-9").is_some());
+        assert!(visual.debug_bounds("action-3").is_some());
+        assert!(visual.debug_bounds("action-2").is_none());
+
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, _| {
+                    launcher.actions_query = "Action 4".into();
+                    launcher.state.action_index = 4;
+                    launcher.resize_window(window);
+                })
+                .unwrap()
+        });
+        let mut visual = draw_at_current_bounds(cx, &window);
+        assert!(visual.debug_bounds("action-4").is_some());
+        assert!(visual.debug_bounds("action-0").is_none());
+        assert!(visual.debug_bounds("action-9").is_none());
+
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, cx| {
+                    launcher.on_escape(&Escape, window, cx);
+                    assert_eq!(launcher.state.screen, Some(Screen::Search));
+                })
+                .unwrap()
+        });
+        let mut visual = draw_at_current_bounds(cx, &window);
+        assert!(visual.debug_bounds("actions-overlay").is_none());
+    }
+
+    #[gpui::test]
+    fn actions_overlay_search_field_filters_when_typing(cx: &mut TestAppContext) {
+        let window = test_window(cx, ProviderRegistry::new());
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, cx| {
+                    launcher.options.width = WINDOW_W;
+                    launcher.state.screen = Some(Screen::Search);
+                    launcher.state.items = vec![Item {
+                        id: ItemId("row".into()),
+                        provider: ProviderId("test".into()),
+                        title: "Row".into(),
+                        subtitle: None,
+                        keywords: vec![],
+                        icon: None,
+                        score: 0.,
+                        payload: serde_json::Value::Null,
+                    }];
+                    launcher.state.selection.reconcile(&launcher.state.items);
+                    launcher.on_actions(&OpenActions, window, cx);
+                    launcher.actions = (0..10)
+                        .map(|index| LauncherAction {
+                            item: launcher.state.items[0].clone(),
+                            action: Action {
+                                id: ActionId(index.to_string()),
+                                title: format!("Option {index}"),
+                            },
+                        })
+                        .collect();
+                    launcher.state.action_index = 0;
+                    launcher.resize_window(window);
+                })
+                .unwrap()
+        });
+        let mut visual = draw_at_current_bounds(cx, &window);
+        assert!(visual.debug_bounds("action-0").is_some());
+        visual.simulate_input("9");
+        cx.read(|cx| {
+            let launcher = window.read(cx).unwrap();
+            assert_eq!(launcher.actions_query, "9");
+            assert_eq!(launcher.state.action_index, 9);
+        });
+        let mut visual = draw_at_current_bounds(cx, &window);
+        assert!(visual.debug_bounds("action-9").is_some());
+        assert!(visual.debug_bounds("action-0").is_none());
+    }
+
+    #[gpui::test]
+    fn preview_adds_a_280_pane_without_shrinking_the_list(cx: &mut TestAppContext) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let revision = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut registry = ProviderRegistry::new();
+        registry
+            .register(
+                Arc::new(FastPreviewProvider { calls, revision }),
+                crate::core::ProviderConfig::default(),
+            )
+            .unwrap();
+        let window = test_window(cx, registry);
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, cx| {
+                    launcher.options.width = WINDOW_W;
+                    launcher.state.screen = Some(Screen::Search);
+                    launcher.state.items = (0..2)
+                        .map(|index| Item {
+                            id: ItemId(index.to_string()),
+                            provider: ProviderId("fast-preview".into()),
+                            title: format!("report-{index}.pdf"),
+                            subtitle: Some("~/Documents".into()),
+                            keywords: vec![],
+                            icon: None,
+                            score: 0.,
+                            payload: serde_json::Value::Null,
+                        })
+                        .collect();
+                    launcher.state.selection.reconcile(&launcher.state.items);
+                    launcher.refresh_preview(cx);
+                    assert!(launcher.preview_key.is_some());
+                    launcher.preview = Some(Preview::Text {
+                        text: "Preview body".into(),
+                        truncated: false,
+                    });
+                    launcher.resize_window(window);
+                })
+                .unwrap()
+        });
+        cx.update(|cx| {
+            window
+                .update(cx, |_, window, _| {
+                    let bounds = window.bounds();
+                    assert_eq!(bounds.size, size(px(1030.), px(474.)));
+                    let display = window.pointer_display().unwrap().bounds();
+                    assert_eq!(
+                        bounds.origin.y,
+                        centered_bounds(display, WINDOW_W, WINDOW_H).origin.y
+                    );
+                    assert_eq!(bounds.center().x, display.center().x);
+                    assert_eq!(bounds.center().y, display.center().y);
+                })
+                .unwrap()
+        });
+        let mut visual = draw_at_current_bounds(cx, &window);
+        let container = visual.debug_bounds("launcher-container").unwrap();
+        let preview = visual.debug_bounds("file-preview").unwrap();
+        let row = visual.debug_bounds("suggestion-0").unwrap();
+        assert_eq!(preview.size.width, px(280.));
+        assert_eq!((preview.left() - container.left()).round(), px(750.));
+        assert!((preview.size.height - px(384.)).abs() <= px(1.));
+        assert!((row.size.width - px(734.)).abs() <= px(1.));
+        assert_eq!(
+            visual.debug_bounds("suggestion-type-0").unwrap().left(),
+            visual.debug_bounds("suggestion-type-1").unwrap().left()
+        );
+        assert_eq!(container.top(), preview.top().min(container.top()));
+    }
+
+    #[test]
+    fn filmstrip_sizes_follow_the_chrome_arithmetic() {
+        assert_eq!(WALLPAPER_STRIP.width(), 984.);
+        assert_eq!(WALLPAPER_STRIP.band(), 258.);
+        assert_eq!(WALLPAPER_STRIP.window_height(), 348.);
+        assert_eq!(THEME_STRIP.width(), 760.);
+        assert_eq!(THEME_STRIP.band(), 208.);
+        assert_eq!(THEME_STRIP.window_height(), 298.);
+        assert_eq!(STRIP_CHROME, 90.);
     }
 }

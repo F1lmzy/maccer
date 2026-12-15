@@ -1110,6 +1110,84 @@ impl PlatformWindow for MacWindow {
         }
     }
 
+    fn pointer_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+        unsafe {
+            let pointer: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            let screens = NSScreen::screens(nil);
+            let count = NSArray::count(screens);
+            for index in 0..count {
+                let screen = NSArray::objectAtIndex(screens, index);
+                let frame = NSScreen::frame(screen);
+                if pointer.x >= frame.origin.x
+                    && pointer.x < frame.origin.x + frame.size.width
+                    && pointer.y >= frame.origin.y
+                    && pointer.y < frame.origin.y + frame.size.height
+                {
+                    let id = display_id_for_screen(screen);
+                    return Some(Rc::new(MacDisplay(id)));
+                }
+            }
+            self.display()
+        }
+    }
+
+    fn set_bounds(&mut self, bounds: Bounds<Pixels>) -> anyhow::Result<()> {
+        let (native_window, executor) = {
+            let state = self.0.lock();
+            (state.native_window, state.executor.clone())
+        };
+        executor
+            .spawn(async move {
+                unsafe {
+                    let pointer: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+                    let screens = NSScreen::screens(nil);
+                    let count = NSArray::count(screens);
+                    let mut target_screen = native_window.screen();
+                    for index in 0..count {
+                        let screen = NSArray::objectAtIndex(screens, index);
+                        let frame = NSScreen::frame(screen);
+                        if pointer.x >= frame.origin.x
+                            && pointer.x < frame.origin.x + frame.size.width
+                            && pointer.y >= frame.origin.y
+                            && pointer.y < frame.origin.y + frame.size.height
+                        {
+                            target_screen = screen;
+                            break;
+                        }
+                    }
+                    if target_screen == nil {
+                        target_screen = NSScreen::mainScreen(nil);
+                    }
+                    if target_screen == nil {
+                        return;
+                    }
+                    let screen_frame = NSScreen::frame(target_screen);
+                    let content = NSRect::new(
+                        NSPoint::new(0., 0.),
+                        NSSize::new(
+                            bounds.size.width.0 as f64,
+                            bounds.size.height.0 as f64,
+                        ),
+                    );
+                    let mut frame = native_window.frameRectForContentRect_(content);
+                    frame.origin.x = screen_frame.origin.x + bounds.origin.x.0 as f64;
+                    frame.origin.y = screen_frame.origin.y + screen_frame.size.height
+                        - bounds.origin.y.0 as f64
+                        - frame.size.height;
+                    let current = NSWindow::frame(native_window);
+                    if (current.origin.x - frame.origin.x).abs() > 0.01
+                        || (current.origin.y - frame.origin.y).abs() > 0.01
+                        || (current.size.width - frame.size.width).abs() > 0.01
+                        || (current.size.height - frame.size.height).abs() > 0.01
+                    {
+                        native_window.setFrame_display_(frame, YES);
+                    }
+                }
+            })
+            .detach();
+        Ok(())
+    }
+
     fn mouse_position(&self) -> Point<Pixels> {
         let position = unsafe {
             self.0

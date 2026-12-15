@@ -277,6 +277,7 @@ fn run(args: Args) -> Result<()> {
             launcher_agent::ui::LauncherOptions {
                 width: config.launcher.width,
                 max_results: config.launcher.max_results,
+                show_icons: true,
                 web: launcher_agent::ui::WebPreviewOptions {
                     inline: config.web.inline_preview,
                     prewarm: config.web.prewarm,
@@ -439,7 +440,7 @@ fn run_service_frontend(socket: PathBuf, show_on_start: bool, check: bool) -> Re
         let window = match launcher_agent::ui::open_service_launcher(
             &socket,
             launcher_agent::ui::LauncherOptions {
-                width: 480.,
+                width: 750.,
                 max_results: 50,
                 ..Default::default()
             },

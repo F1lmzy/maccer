@@ -39,10 +39,10 @@ mod native {
         },
     };
 
-    const TOP_INSET: f64 = 52.0;
-    const BOTTOM_INSET: f64 = 22.0;
-    const SIDE_INSET: f64 = 1.0;
-    const CORNER_RADIUS: f64 = 8.0;
+    const TOP_INSET: f64 = 40.0;
+    const BOTTOM_INSET: f64 = 32.0;
+    const SIDE_INSET: f64 = 0.8;
+    const CORNER_RADIUS: f64 = 9.6;
 
     /// Borrowed AppKit host views for the launcher window. Keeping the GPUI
     /// responder lets Escape restore keyboard focus without asking GPUI.
@@ -414,11 +414,11 @@ mod native {
 
         #[test]
         fn frame_keeps_the_input_and_footer_visible() {
-            let frame = frame_for(NSSize::new(480.0, 400.0));
-            assert_eq!(frame.origin.x, 1.0);
-            assert_eq!(frame.origin.y, 22.0);
-            assert_eq!(frame.size.width, 478.0);
-            assert_eq!(frame.size.height, 400.0 - 52.0 - 22.0);
+            let frame = frame_for(NSSize::new(750.0, 560.0));
+            assert_eq!(frame.origin.x, 0.8);
+            assert_eq!(frame.origin.y, 32.0);
+            assert_eq!(frame.size.width, 750.0 - 0.8 * 2.0);
+            assert_eq!(frame.size.height, 560.0 - 40.0 - 32.0);
         }
 
         #[test]

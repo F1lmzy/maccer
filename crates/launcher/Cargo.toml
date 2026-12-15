@@ -56,7 +56,7 @@ unicode-normalization = "0.1"
 unicode-segmentation = "1"
 url = "2"
 objc2 = { version = "=0.6.4", features = ["exception"] }
-objc2-app-kit = { version = "=0.3.2", features = ["NSWorkspace", "NSPasteboard", "NSScreen", "NSEvent", "NSRunningApplication", "NSApplication", "NSView", "NSWindow", "NSResponder", "block2"] }
+objc2-app-kit = { version = "=0.3.2", features = ["NSWorkspace", "NSPasteboard", "NSScreen", "NSEvent", "NSRunningApplication", "NSApplication", "NSView", "NSWindow", "NSResponder", "NSImage", "NSGraphicsContext", "NSImageRep", "objc2-core-graphics", "block2"] }
 objc2-foundation = { version = "=0.3.2", features = ["NSArray", "NSDictionary", "NSError", "NSAutoreleasePool", "NSProcessInfo", "NSString", "NSURL", "NSBundle", "NSURLRequest"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

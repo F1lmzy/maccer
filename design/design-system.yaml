@@ -6,12 +6,13 @@
 # same commit, then run `node design/check.mjs`.
 
 system: maccer
-version: 1
+version: 2
 reference_implementation: design.html
 sources_of_truth:
   ui: crates/launcher/src/ui/launcher.rs
   theme: crates/launcher/src/ui/theme.rs
-  theme_catalog: crates/launcher/fixtures/theme-catalog.json
+  keycaps: crates/launcher/src/ui/keycaps.rs
+  symbols: crates/launcher/src/macos/symbols.rs
   config: config/config.example.toml
 
 
@@ -21,58 +22,75 @@ sources_of_truth:
 
 grid:
   base: 4
-  steps: [2, 4, 8, 12, 16, 20, 24, 28, 32, 40, 44, 48, 56, 64, 80, 96, 128]
+  steps: [2, 4, 6, 8, 10, 12, 16, 18, 24, 25.5, 29, 31, 34, 40, 43.5, 50, 280, 320]
   notes:
-    - 2 is only for nudges inside a control (title/subtitle gap, selection bar, caret width)
-    - 22 is the footer height and 226 the wallpaper strip height; both are product
-      constants from launcher.rs, not spacing choices to imitate
-    - 1px is reserved for hairlines and borders
+    - 25.5 is the native icon slot (34 × .75); 43.5 is the title frame after the 6 pt gap
+    - 31 is a metadata row and the Esc keycap width; 34 is the single row height
+    - 280 and 320 are the preview pane and actions overlay widths
+    - 1px is reserved for hairlines, borders and the window divider
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# color — five roles, three derived washes, nothing else
+# color — black, warm cream, sage and green
 # ─────────────────────────────────────────────────────────────────────────────
 
 color:
   roles:
-    surface: "#1a1a1a"   # window background
-    fg: "#bfbfbf"        # primary text
-    muted: "#a6a6a6"     # secondary text, subtitles, glyphs, placeholder, meta
-    accent: "#d9d9d9"    # selection bar, focused strip frame, caret
-    divider: "#3d3d3d"   # hairlines: window border, bar rule, row grid
+    background: "#000000"   # window, menu, body
+    foreground: "#D3C6AA"   # titles, values, footer labels
+    muted: "#859289"        # meta, placeholders, captions, secondary icons
+    accent: "#A7C080"       # command symbols, focused strip border, success
+    divider: "#343F44"      # window border, header/footer rules, menu border
+    selection: "#5C5A4D"    # opaque selected row / confirmation fill (D5)
+    on_selection: "#F0E6CC" # title and meta on a selected row
+    symbol: "#A7C080"       # SF Symbol tint; defaults to accent
+    error: "#E67E80"        # inline failure text
   derived:
-    selection: "accent 14%"     # selected row fill, confirm block fill
-    panel: "accent 6%"          # icon tile, inset panel, distant filmstrip frame
-    text_selection: "accent 35%" # marked text inside the search field
-  rule: "color-mix(in srgb, var(--accent) N%, transparent)"
-  text_roles: 3   # fg, muted, and the theme foreground inside a focused frame
-  accent_budget: "a few percent of the screen: one selected row, one border, one dot"
-  banned: [hue gradients, gradient text, glows, colored shadows, blobs, neon borders]
-  theme_overrides:
-    # a palette maps onto the five roles and nothing else; see design.html §8
-    required: [surface, fg, muted, accent, divider]
+    panel: "foreground 6% over background"       # distant theme filmstrip cards only
+    text_selection: "accent 35%"                 # marked text inside search fields
+    metadata_stripe: "selection 45% over background" # alternating preview metadata rows
+    keycap_border: muted                         # 1.5 pt outlined keycaps
+  contrast_targets:
+    foreground_on_background: 12.43
+    muted_on_background: 6.47
+    accent_on_background: 10.49
+    error_on_background: 7.66
+    selection_on_background: 3.02
+    on_selection_on_selection: 5.59
+  rules:
+    - never paint muted on selection; selected meta uses on_selection
+    - selection is neutral warm grey, never derived from accent
+    - if a palette selection is < 3:1 from its surface, keep it and draw the 2 pt accent bar
+    - if a palette on_selection is < 4.5:1, replace it with black or white, whichever contrasts more
+    - divider is decorative only and never the sole state cue
+  banned: [hue gradients, gradient text, glows, coloured shadows, blobs, neon borders, blur]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# type — one family, one weight class, four sizes
+# type — Menlo, regular, no tracking
 # ─────────────────────────────────────────────────────────────────────────────
 
 type:
-  family: '"SF Mono", ui-monospace, "Menlo", "JetBrains Mono", monospace'
-  fallback_stack_note: "monospace for every string inside the popup, including counts and keys"
+  family: 'Menlo, ui-monospace, "SF Mono", monospace'
   weights: [400]
   scale:
-    search:      { size: 16, line: 22 }
-    row_title:   { size: 14, line: 18 }
-    row_sub:     { size: 11, line: 14 }
-    preview:     { size: 12, line: 17 }
-    preview_heading: { size: 10, line: 14 }
-    meta:        { size: 10, line: 14 }   # footer, confirm actions, strip edge dots label
-    strip_name:  { size: 13, line: 16 }   # focused frame, 11px at distance
-  case: sentence
+    search:          { size: 18, line: 21 }
+    row_title:       { size: 16, line: 19 }
+    row_meta:        { size: 13, line: 15 }
+    footer:          { size: 13, line: 15 }
+    actions_label:   { size: 14, line: 16 }
+    keycaps:         { size: 11, line: 13 }
+    preview_body:    { size: 13, line: 17 }
+    preview_caption: { size: 11, line: 14 }
+    preview_value:   { size: 18, line: 24 }
+    terminal:        { size: 12, line: 16 }
+    filmstrip_name:  { size: 13, line: 16 }
+    empty:           { size: 13, line: 17 }
+  case: sentence for placeholders/status, title case for kinds and footer labels
   letter_spacing: 0
-  numbers: tabular-nums
+  numbers: tabular
   italic: never
+  minimum: 11
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -81,37 +99,74 @@ type:
 
 geometry:
   window:
-    widths: [480, 760, 984]        # 480 list, 760 list + 280 preview, 984 wallpaper strip
-    preview_width: 280
-    border: 1
+    width: 750
+    width_min: 600
+    width_max: 1200
+    height: 474
+    top_offset: 137
+    short_screen_clamp: "min(137, max(24, screenHeight - height - 24))"
     radius: 12
-    bar: 52
-    footer: 22
-    row: 44
-    icon: 24
+    border: 1
+    header: 50
+    body: 384
+    footer: 40
+    row: 34
+    icon: 25.5
+    icon_x: 12
+    title_x: 43.5
+    text_only_x: 14
+    row_x: 8
+    row_width: 734
     row_radius: 8
-    icon_radius: 6
-    height_formula: "84 + rows * 44"    # 2 border + 52 bar + 8 body padding + 22 footer
-    height_clamp_max: 400
-    height_exception: "a staged confirmation adds its own block above the list (480 × 355)"
+    body_slack: 10
+    preview_width: 280
+    preview_window_width: 1030
+    menu_width: 320
+    menu_row: 34
+    menu_padding: 4
+    menu_max_rows: 7
+    menu_search_band: 34
+    keycap_height: 18
+    keycap_stroke: 1.5
+    keycap_min_width: 18
+    keycap_gap: 4
+    filmstrip_chrome: 90
+    list_height: 374
 
   spacing:
-    gutter: 16            # inner left/right edge of every window surface
-    row_inset: 8          # where the selection fill starts
-    row_padding: 8        # row_inset + row_padding = gutter
-    icon_gap: 10          # icon box to title
-    nested_panel: 12      # padding inside a framed panel (.out, .preview)
-    confirm_padding: 8    # 8 margin + 8 padding = gutter
-    body_padding_y: 4
-    card_padding: 16      # gallery figure around a window
-    stage_padding: 4      # breathing room inside .stage
+    header_x: 12
+    header_top: 11
+    field_height: 29
+    footer_x: 12
+    footer_gap: 16
+    hint_label_gap: 8
+    preview_padding: [12, 16]
+    preview_content_width: 248
+    metadata_row_height: 31
+    confirmation_margin: 8
+    confirmation_padding: 8
+    confirmation_gap: 4
+    input_margin: 8
+    input_padding: 12
+    input_gap: 8
+    input_field_height: 34
+    output_head: 24
+    output_body: 336
+    output_margin: 12
+    output_padding: 12
+    card_padding: 16
+    stage_padding: 4
 
   alignment:
-    # measured in design/check.mjs, relative to the window's inner edge
-    content_x: 16         # search text, icon box, footer text, error text, preview text
-    title_x: 50           # 16 + 24 icon + 10 gap
-    content_right: 16     # row text end, footer count, field end
-    row_fill: [8, "width - 8"]
+    content_x: 12
+    row_x: 8
+    icon_x: 12
+    title_x: 43.5
+    text_only_x: 14
+    row_right: 742
+    meta_right: 734
+    footer_right: 738
+    preview_divider_x: 750
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -119,128 +174,155 @@ geometry:
 # ─────────────────────────────────────────────────────────────────────────────
 
 components:
+  window:
+    width: 750
+    height: 474
+    radius: 12
+    border: "1px divider"
+    background: background
+    radius_corners: "transparent window backing; opaque root"
+    shadow: "native system shadow, no custom glow"
+
   bar:
-    height: 52
-    padding: [12, 16]     # 12 + 28 field + 12
-    field_height: 28
-    field_padding: 0      # the field starts on the gutter
+    height: 50
+    padding: [11, 12, 0]
+    border_bottom: "1px divider"
+    field: { x: 12, y: 11, height: 29, width: 726, size: 18, line: 21 }
     placeholder: muted
-    caret: { width: 1.5, height: 24, blink: "1.06s" }
+    caret: { width: 1.5, height: 24 }
 
   row:
-    height: 44
-    padding: [0, 8]
-    gap: 10
+    height: 34
     radius: 8
-    meta_gap: 2
-    icon:
-      box: 24
-      radius: 6
-      glyph_size: 11
-      glyph_color: muted
-      image: "24×24, object-fit contain"
-    selection:
-      fill: selection       # accent 14%
-      bar: { width: 2, inset_y: 12, radius: 2, color: accent }
-    action_row:             # .row.act — no icon
+    frame: { x: 8, width: 734 }
+    padding: [0, 8, 0, 4]
+    gap: 6
+    icon: { size: 25.5, x: 12, symbol_size: 17.85, glyph_size: 19, tile: none }
+    title: { size: 16, line: 19, color: foreground, selected: on_selection }
+    meta:
+      size: 13
+      line: 15
       color: muted
-      color_selected: fg
-      padding: [0, 8]
+      selected: on_selection
+      alignment: start-aligned in shared column
+      max_width: "55% of row width"
+    selection:
+      fill: selection
+      bar: "none by default; 2 pt accent bar only when palette selection contrast < 3:1"
+    running:
+      spinner: { size: 12, stroke: 1.5, arc: 270, period: "0.9s linear", color: muted }
+      position: "leading edge of the title; 18 pt reserved"
+    home:
+      icon: 25.5 symbol at symbol colour
+      title: 16/19
+      meta: none
+
+  keycap:
+    height: 18
+    stroke: 1.5
+    radius: 4
+    border: muted
+    color: foreground
+    size: 11
+    line: 13
+    min_width: 18
+    inset_x: 5
+    gap: 4
+    widths: { "⌘": 18, "K": 18, "⌘K": 40, "Esc": 31 }
+    modifiers: "⌃⌥⇧⌘ before the key"
+    accessible: "full key names, e.g. Command K"
+
+  actions_overlay:
+    width: 320
+    right: 8
+    bottom: "footer top - 4"
+    radius: 10
+    border: "1px divider"
+    background: background
+    shadow: none
+    scrim: none
+    padding_y: 4
+    max_rows: 7
+    row: { height: 34, radius: 6, margin_x: 4, label_x: 12, size: 14, line: 16 }
+    selected: { fill: selection, color: on_selection }
+    search_band: { height: 34, border_top: "1px divider", field_x: 10, field_width: 300, size: 14, line: 16, placeholder: "Search actions" }
+    empty: "No actions"  # single muted row
 
   states:
-    empty: { height: 44, align: center, size: 12, color: muted }
-    error: { height: 24, padding: [0, 16], size: 11, line: 14, color: muted }
-    searching_footer: "Searching… plus count"
+    empty: { height: "fills body 384", align: center, size: 13, line: 17, color: muted }
+    error: { height: 24, x: 12, size: 12, line: 16, color: error, truncate: end }
 
   preview:
     width: 280
+    height: 384
     border_left: "1px divider"
     padding: [12, 16]
-    text: { size: 12, line: 17 }
+    body: { size: 13, line: 17, color: foreground }
+    caption: { size: 11, line: 14, color: muted }
+    value: { size: 18, line: 24, color: foreground }
     block_gap: 8
-    caption: { size: 10, line: 14, color: muted }
-    value: { size: 18, line: 24 }
-    height: "fills the list; never grows the window (contain: size)"
-    pinned_note: { padding: [20, 16, 12], background: surface }
-    figure: { art: [248, 165], page: [186, 240], page_padding: [20, 16], radius: 2 }
+    metadata_row: { height: 31, radius: 6, label: "40%", value: "60% right", size: 13, line: 15, stripe: "alternating, first striped" }
+    loading: { delay_ms: 150, text: "Loading preview…", color: muted }
+    unavailable: { size: 13, color: muted }
 
   footer:
-    height: 22
-    padding: [0, 16]
-    gap: 12
-    text: { size: 10, line: 14, color: muted }
-    count: "right aligned, tabular-nums"
+    height: 40
+    border_top: "1px divider"
+    padding: [0, 12]
+    gap: 16
+    left_gap: 12
+    text: { size: 13, line: 15 }
+    status: muted
+    success: accent
+    error: error
+    right_hints: "labels + outlined keycaps, right-aligned to 738"
 
   confirm:
-    margin: [8, 8, 0]
+    margin: [8, 8, 0, 8]
     padding: 8
     gap: 4
     radius: 8
     border: "1px divider"
     fill: selection
-    message: { size: 12, line: 17, max_height: 128 }
-    actions: { size: 10, line: 14, gap: 12, color: muted }
+    body: { size: 13, line: 17, color: on_selection, max_height: 128 }
+    actions: { size: 13, line: 15, color: on_selection }
 
-  running_row:                           # a sent action this view is waiting on
-    spinner:
-      size: 12
-      stroke: 1.5                        # the caret's weight
-      arc: "270° of the ring; the quarter gap makes it read as a spinner"
-      color: muted
-      period: 1s                         # linear, so the loop seam lands on itself
-    position: "trailing, inside the box of the row that launched the action — results rows and ⌘K action rows alike"
-    window_height: "unchanged; the row carries the wait, no reservation is made"
+  provider_input:
+    margin: [8, 8, 0, 8]
+    padding: 12
+    gap: 8
+    radius: 8
+    border: "1px divider"
+    fill: background
+    title: { size: 16, line: 19, color: foreground }
+    label: { size: 13, line: 15, color: muted }
+    field: { height: 34, radius: 6, border: "1px divider", size: 16, line: 19 }
+    option: { height: 34, radius: 6, selected_fill: selection, selected_color: on_selection }
+    more: { size: 11, color: muted }
 
   output:
-    head: { height: 24, padding: [0, 16], size: 11, color: muted }
-    body:
-      margin: [0, 16, 12]
-      height: 240
-      padding: 12
-      radius: 8
-      border: "1px divider"
-      fill: panel
-      text: { size: 12, line: 18 }
-      window_height: 364
+    head: { height: 24, padding: [0, 12], size: 13, line: 15, color: muted }
+    body: { height: 336, margin: 12, padding: 12, radius: 8, border: "1px divider", fill: none, size: 12, line: 16 }
 
   filmstrip:
-    # same component, two sizes; frames are butt-joined and centred on the strip's mid-line
-    strip_height: { wallpapers: 258, themes: 208 }
-    window: { wallpapers: [984, 334], themes: [760, 284] }
-    padding:
-      # the band has air above and below, none on the sides: the strip continues
-      # past both edges, so a frame may sit on the window's left/right edge
-      top: 16
-      bottom: 16
-      left: 0
-      right: 0
+    chrome: 90
+    padding_y: 16
+    window:
+      wallpapers: { width: 984, height: 348, band: 258 }
+      themes: { width: 760, height: 298, band: 208 }
     frames:
-      wallpapers: [{ w: 320, h: 226 }, { w: 190, h: 160 }, { w: 142, h: 120 }]   # centre, ±1, ±2
-      themes:     [{ w: 248, h: 176 }, { w: 146, h: 124 }, { w: 110, h: 92 }]
+      wallpapers: [{ w: 320, h: 226 }, { w: 190, h: 160 }, { w: 142, h: 120 }]
+      themes: [{ w: 248, h: 176 }, { w: 146, h: 124 }, { w: 110, h: 92 }]
     radius: { focused: 8, distance: 6 }
-    border: { focused: "1px accent of the thing it holds", distance: "1px divider" }
-    dim_wallpaper: [1.0, 0.72, 0.52]     # brightness toward the surface
-    theme_frame:
-      background: "theme surface when focused, panel when at distance"
-      dots:
-        size: [12, 8, 6]        # focused, ±1, ±2
-        gap: [8, 4, 4]
-        top: [72, 48, 32]       # from the frame's own top; lands every palette on y 94
-        radius: "50%"
-      name:
-        size: [13, 11]          # focused, ±1; the ±2 frames carry dots only
-        bottom: [32, 24]        # 18% and 19% of frame height, written as grid values
-        pad_x: [16, 12]
-      live_dot: { size: 5, inset: 10, color: "theme accent", meaning: "applied on the desktop" }
+    border: { focused: "1px accent", distance: "1px divider" }
+    dim_wallpaper: [1.0, 0.72, 0.52]
+    theme_frame: { background: "theme surface focused; panel distant", name: [13, 11], live_dot: 5, dots: [12, 8, 6] }
 
-  gallery:                                # design.html chrome, not the product
+  gallery:
     page_padding: [56, 40, 96]
-    section_gap: 56
-    section_head: { padding_top: 20, margin_bottom: 20 }
-    grid_gap: 20
-    card: { padding: 16, radius: 16, border: "1px #ddd8cf", caption_gap: 12 }
+    card: { padding: 16, radius: 16, border: "1px #d9d4cc", caption_gap: 12 }
     caption: { title: 12.5, size: 11, color: "#6d6a64" }
-    page: { background: "#f1efeb", ink: "#1b1a18", ink_2: "#6d6a64", hair: "#ddd8cf" }
+    page: { background: "#f1efeb", ink: "#1b1a18", ink_2: "#6d6a64", hair: "#d9d4cc" }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -249,48 +331,48 @@ components:
 
 states:
   search_and_shell:
-    - { card: "Search · default", size: [480, 348] }
-    - { card: "Search · empty (provider home)", size: [480, 348], rows: "title only, no icon, no subtitle" }
-    - { card: "Search · searching", size: [480, 348] }
-    - { card: "Search · no results", size: [480, 128] }
-    - { card: "Search · inline error", size: [480, 284] }
-    - { card: "Search · action running", size: [480, 216] }
+    - { card: "Search · default", size: [750, 474] }
+    - { card: "Search · empty (provider home)", size: [750, 474], rows: "symbol + provider name, no meta" }
+    - { card: "Search · searching", size: [750, 474] }
+    - { card: "Search · no results", size: [750, 474] }
+    - { card: "Search · inline error", size: [750, 474] }
+    - { card: "Search · action running", size: [750, 474] }
   providers:
-    - { card: "Applications", size: [480, 348] }
-    - { card: "Files", size: [480, 348] }
-    - { card: "Calculator", size: [480, 128] }
-    - { card: "Clipboard", size: [480, 348] }
-    - { card: "Shell / Commands", size: [480, 216] }
-    - { card: "Web search", size: [480, 172] }
-    - { card: "Themes", size: [480, 348] }
+    - { card: "Applications", size: [750, 474] }
+    - { card: "Files", size: [750, 474] }
+    - { card: "Calculator", size: [750, 474] }
+    - { card: "Clipboard", size: [750, 474] }
+    - { card: "Shell / Commands", size: [750, 474] }
+    - { card: "Web search", size: [750, 474] }
+    - { card: "Themes", size: [750, 474] }
   preview:
-    - { card: "Preview · text", size: [760, 348] }
-    - { card: "Preview · text, 64 KiB cap", size: [760, 348] }
-    - { card: "Preview · image", size: [760, 348] }
-    - { card: "Preview · PDF (Quick Look thumbnail)", size: [760, 348] }
-    - { card: "Preview · loading", size: [760, 348] }
-    - { card: "Preview · unavailable", size: [760, 348] }
-    - { card: "Preview · application details", size: [760, 348] }
+    - { card: "Preview · text", size: [1030, 474] }
+    - { card: "Preview · text, 64 KiB cap", size: [1030, 474] }
+    - { card: "Preview · image", size: [1030, 474] }
+    - { card: "Preview · PDF (Quick Look thumbnail)", size: [1030, 474] }
+    - { card: "Preview · loading", size: [1030, 474] }
+    - { card: "Preview · unavailable", size: [1030, 474] }
+    - { card: "Preview · metadata stripes", size: [1030, 474] }
   actions:
-    - { card: "Actions · Applications", size: [480, 172] }
-    - { card: "Actions · Files", size: [480, 348] }
-    - { card: "Actions · Clipboard", size: [480, 304] }
-    - { card: "Actions · Shell", size: [480, 216] }
-    - { card: "Actions · Themes", size: [480, 128] }
-    - { card: "Actions · Themes, install running", size: [480, 216], rows: "the running action's own row carries the arc" }
-    - { card: "Actions · Wallpapers", size: [480, 128] }
+    - { card: "Actions · Applications", size: [750, 474] }
+    - { card: "Actions · Files", size: [750, 474] }
+    - { card: "Actions · Themes, install running", size: [750, 474] }
+    - { card: "Actions · Wallpapers", size: [750, 474] }
+    - { card: "Actions · No actions", size: [750, 474] }
   output:
-    - { card: "Output · success", size: [480, 364] }
-    - { card: "Output · failure", size: [480, 364] }
+    - { card: "Output · success", size: [750, 474] }
+    - { card: "Output · failure", size: [750, 474] }
   confirm:
-    - { card: "Confirmation · uninstall theme", size: [480, 355] }
+    - { card: "Confirmation · uninstall theme", size: [750, 474] }
+    - { card: "Provider input · text", size: [750, 474] }
+    - { card: "Provider input · choices", size: [750, 474] }
   filmstrip:
-    - { card: "Wallpapers · filmstrip", size: [984, 334] }
-    - { card: "Themes · filmstrip", size: [760, 284] }
+    - { card: "Wallpapers · filmstrip", size: [984, 348] }
+    - { card: "Themes · filmstrip", size: [760, 298] }
   palette_variants:
-    - { card: "Theme · Catppuccin Mocha", size: [480, 172] }
-    - { card: "Theme · Gruvbox Dark", size: [480, 172] }
-    - { card: "Theme · Rosé Pine Dawn (light)", size: [480, 172] }
+    - { card: "Theme · Catppuccin Mocha", size: [750, 474] }
+    - { card: "Theme · Gruvbox Dark", size: [750, 474] }
+    - { card: "Theme · Rosé Pine Dawn (light)", size: [750, 474] }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -298,19 +380,23 @@ states:
 # ─────────────────────────────────────────────────────────────────────────────
 
 copy:
-  case: sentence
-  trailing_period: never           # except paragraphs of several sentences
-  exclamation: never
-  placeholders: "Search…"          # one word, no "type anything"
-  counts: "1/12"                   # no "12 results"
-  footer_legends:
-    list: "↵ Open · ⌘K Actions · Esc Close"
-    actions: "↵ Run · Esc Back"
-    strip: "←→ Browse · ↵ Set · Esc Close"
-    themes_strip: "←→ Browse · ↵ Apply · Esc Close"
-  provider_subtitles: "what the provider holds, one line, no slug, no counts of wallpapers"
-  banned_words: [supercharge, seamless, unlock, magic, revolutionize, game-changing, AI-powered]
-  banned_claims: "anything the repo cannot show, e.g. invented theme counts or team totals"
+  placeholders:
+    root: "search apps"
+    files: "search files"
+    clipboard: "search clipboard"
+    themes: "search themes"
+    wallpapers: "search walls"
+    shell: "run a command"
+    actions: "Search actions"
+  counts: "1/42"
+  footer_labels: [Actions, Browse, Set, Apply, Copy, Back, Preview]
+  empty_states: ["Searching…", "No results"]
+  loading: "Loading preview…"
+  no_actions: "No actions"
+  rules:
+    - title case for kinds and footer labels; real names keep their own casing
+    - no trailing period, no exclamation mark, no emoji labels, no uppercase tracking
+    - provider/action strings are never rewritten by the UI
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -318,12 +404,15 @@ copy:
 # ─────────────────────────────────────────────────────────────────────────────
 
 motion:
-  easing: "cubic-bezier(0.22, 1, 0.36, 1)"
-  durations: { feedback: 140, enter: 200, layout: 320 }
-  animate: [color, background, border-color, opacity, transform]
-  never_animate: [width, height, top, left, margin, blur]
-  loops_allowed: [caret blink, in-flight spinner]     # the caret is focused; the spinner says a reply is still owed
-  banned: [hover:scale, transition-all, springs, pulse, ping, parallax]
+  loops_allowed: [caret blink, running spinner]
+  running_spinner: { period: "0.9s", easing: linear }
+  filmstrip_chase: { time_constant: 0.07, reduce_motion: snap }
+  selection: instant
+  window_resize: instant
+  preview: instant
+  hover_press: "colour only or nothing; no scale, lift or glow"
+  banned: [selection tween, window-open animation, blur, backdrop, infinite pulse beyond caret/spinner]
+  reduced_motion: "snap filmstrip and static spinner ring"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -331,11 +420,14 @@ motion:
 # ─────────────────────────────────────────────────────────────────────────────
 
 signature:
-  - "2px accent bar on the selected row, inset 12 from the row's top and bottom"
-  - "keys as plain mono text in the footer: ↵ ⌘K Esc ←→"
-  - "a blinking 1.5 × 24 caret even on an empty field"
-  - "a 5px dot in the focused theme frame when that theme is on the desktop"
-  - "counts in the footer right corner, never in a badge"
+  - "opaque black window with transparent backing only for the 12 pt corners"
+  - "opaque neutral warm-grey selection fill, no accent bar, 8 pt radius"
+  - "raw 25.5 pt app icons and 17.85 pt tinted SF Symbols with no tile"
+  - "one-line 16 pt titles with a shared start-aligned 13 pt meta column"
+  - "outlined 18 pt keycaps for footer hints and provider dialogs"
+  - "320 pt actions overlay anchored 8 pt from the right and 4 pt above the footer"
+  - "fixed 750 × 474 top-anchored shell at screen top + 137; preview adds 280"
+  - "counts on the left, Actions ⌘K on the right"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -343,15 +435,12 @@ signature:
 # ─────────────────────────────────────────────────────────────────────────────
 
 implementation:
-  window: "crates/launcher/src/ui/launcher.rs — WindowBackgroundAppearance::Opaque, ROW_HEIGHT, ICON_SIZE, FOOTER_HEIGHT"
-  theme: "crates/launcher/src/ui/theme.rs — five roles; selection_fill() is a solid mix, panel_fill() and text_selection() stay washes because they sit over other content"
-  background:
-    window_appearance: opaque
-    surface_alpha: 1          # a palette's alpha_byte is validated but never painted
-  home_rows: "crates/launcher/src/ui/launcher.rs result_row — provider 'menu' draws title only"
-  filmstrip:
-    constants: "crates/launcher/src/ui/launcher.rs — StripGeometry, WALLPAPER_STRIP, THEME_STRIP, STRIP_INSET, STRIP_CHROME"
-    window_height: "band + 76"   # 2 border + 52 bar + 22 footer
-    wallpaper_frames: "GPUI images, dimmed toward the surface"
-    theme_cards: "ThemeSummary.card → ServiceBackend.theme_cards → palette tile; the strip is 760 wide, legend ←→ Browse · ↵ Apply · Esc Close"
-
+  window: "crates/launcher/src/ui/launcher.rs — WINDOW_W/H/TOP, anchored_bounds, set_bounds; WindowBackgroundAppearance::Transparent with opaque root"
+  theme: "crates/launcher/src/ui/theme.rs — nine explicit roles, panel()/text_selection()/metadata_stripe(), selection_needs_bar(), contrast guard"
+  keycaps: "crates/launcher/src/ui/keycaps.rs — width table, modifier order, accessible_label, outlined keycaps"
+  symbols: "crates/launcher/src/macos/symbols.rs — tinted straight-alpha BGRA rasterizer + bounded cache keyed by (name,size,colour)"
+  row_meta: "crates/launcher/src/ui/row_meta.rs — §7.2 descriptor policy, home symbol table, glyph mapping"
+  rows: "crates/launcher/src/ui/launcher.rs result_row — 34 pt row, 25.5 pt icon, shared meta column, leading running spinner"
+  actions: "crates/launcher/src/ui/launcher.rs — 320 pt overlay, 7-row window, fuzzy filter band"
+  preview: "crates/launcher/src/ui/launcher.rs preview_panel + ui/service_preview.rs — 280 pt additive pane, striped metadata"
+  filmstrip: "crates/launcher/src/ui/launcher.rs — StripGeometry, WALLPAPER_STRIP, THEME_STRIP, STRIP_CHROME 90, chase 0.07 with Reduce Motion snap"

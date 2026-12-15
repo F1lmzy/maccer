@@ -469,6 +469,14 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn scale_factor(&self) -> f32;
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+    /// The display containing the pointer, when the platform can tell.
+    fn pointer_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+        self.display()
+    }
+    /// Position and size the window in GPUI's top-left screen coordinates.
+    fn set_bounds(&mut self, _bounds: Bounds<Pixels>) -> anyhow::Result<()> {
+        anyhow::bail!("moving windows is not supported on this platform")
+    }
     fn mouse_position(&self) -> Point<Pixels>;
     fn modifiers(&self) -> Modifiers;
     fn capslock(&self) -> Capslock;

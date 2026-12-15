@@ -752,6 +752,9 @@ impl Frame {
         self.tab_stops.clear();
         self.focus = None;
 
+        #[cfg(any(test, feature = "test-support"))]
+        self.debug_bounds.clear();
+
         #[cfg(any(feature = "inspector", debug_assertions))]
         {
             self.next_inspector_instance_ids.clear();
@@ -1687,6 +1690,16 @@ impl Window {
     /// Returns the bounds of the current window in the global coordinate space, which could span across multiple displays.
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.platform_window.bounds()
+    }
+
+    /// Returns the display under the pointer when the platform exposes it.
+    pub fn pointer_display(&self) -> Option<std::rc::Rc<dyn crate::PlatformDisplay>> {
+        self.platform_window.pointer_display()
+    }
+
+    /// Move and resize the window together, in top-left screen coordinates.
+    pub fn set_bounds(&mut self, bounds: Bounds<Pixels>) -> anyhow::Result<()> {
+        self.platform_window.set_bounds(bounds)
     }
 
     /// Set the content size of the window.

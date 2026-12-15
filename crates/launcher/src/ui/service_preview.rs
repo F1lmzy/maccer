@@ -1,4 +1,5 @@
 //! Bounded, frontend-neutral service preview decoding for the GPUI renderer.
+use crate::ui::px;
 use crate::ui::theme::Theme;
 use serde_json::Value;
 
@@ -55,17 +56,18 @@ impl ServicePreview {
 }
 
 impl ServicePreview {
-    /// Render bounded preview blocks. Labels stay small and muted, values carry
-    /// the reading weight, and swatches share the row radius.
+    /// Render bounded preview blocks with the Raymarch preview typography:
+    /// 13/17 body, 11/14 captions, 18/24 values, and 31 pt striped metadata
+    /// rows with a 40/60 label/value split.
     pub fn elements(
         &self,
         images: &std::collections::HashMap<std::path::PathBuf, std::sync::Arc<gpui::RenderImage>>,
         theme: &Theme,
     ) -> Vec<gpui::AnyElement> {
-        use gpui::{div, prelude::*, px};
+        use gpui::{div, prelude::*};
         let caption = |text: String| {
             div()
-                .text_size(px(10.))
+                .text_size(px(11.))
                 .line_height(px(14.))
                 .text_color(theme.muted)
                 .child(text)
@@ -73,17 +75,20 @@ impl ServicePreview {
         self.blocks
             .iter()
             .map(|block| {
-                let base = div().mb_2();
+                let base = div().mb(px(8.));
                 match block {
-                    ServicePreviewBlock::Text { text, .. } => {
-                        base.child(text.clone()).into_any_element()
-                    }
+                    ServicePreviewBlock::Text { text, .. } => base
+                        .text_size(px(13.))
+                        .line_height(px(17.))
+                        .child(text.clone())
+                        .into_any_element(),
                     ServicePreviewBlock::Value { value, label, .. } => base
                         .children(label.clone().map(caption))
                         .child(
                             div()
                                 .text_size(px(18.))
                                 .line_height(px(24.))
+                                .text_color(theme.foreground)
                                 .child(value.clone()),
                         )
                         .into_any_element(),
@@ -93,20 +98,49 @@ impl ServicePreview {
                         } else {
                             base.flex()
                                 .flex_col()
-                                .gap_1()
-                                .children(entries.iter().map(|(label, value)| {
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.))
-                                        .child(caption(label.clone()))
-                                        .child(value.clone())
-                                }))
+                                .children(entries.iter().enumerate().map(
+                                    |(index, (label, value))| {
+                                        // 40/60 split of the 248 pt content column.
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .h(px(31.))
+                                            .w_full()
+                                            .px(px(6.))
+                                            .rounded(px(6.))
+                                            .bg(if index % 2 == 0 {
+                                                theme.metadata_stripe()
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .text_size(px(13.))
+                                            .line_height(px(15.))
+                                            .child(
+                                                div()
+                                                    .w(px(99.))
+                                                    .flex_shrink_0()
+                                                    .truncate()
+                                                    .text_color(theme.muted)
+                                                    .child(label.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_right()
+                                                    .truncate()
+                                                    .text_color(theme.foreground)
+                                                    .child(crate::ui::row_meta::head_truncate(
+                                                        value, 18,
+                                                    )),
+                                            )
+                                    },
+                                ))
                                 .into_any_element()
                         }
                     }
                     ServicePreviewBlock::Palette { colors, fallback } => base
-                        .child(fallback.clone())
+                        .child(caption(fallback.clone()))
                         .child(div().flex().flex_wrap().gap_1().children(colors.iter().map(
                             |color| {
                                 let rgb =
@@ -133,20 +167,22 @@ impl ServicePreview {
                         {
                             base.child(
                                 gpui::img(image.clone())
-                                    .w(px(72.))
-                                    .h(px(72.))
-                                    .rounded(px(4.))
+                                    .max_w_full()
+                                    .max_h(px(240.))
                                     .object_fit(gpui::ObjectFit::Contain),
                             )
                             .child(caption(alt.clone()))
                             .into_any_element()
                         } else {
-                            base.child(fallback.clone()).into_any_element()
+                            base.text_color(theme.muted)
+                                .child(fallback.clone())
+                                .into_any_element()
                         }
                     }
-                    ServicePreviewBlock::Unknown { fallback } => {
-                        base.child(fallback.clone()).into_any_element()
-                    }
+                    ServicePreviewBlock::Unknown { fallback } => base
+                        .text_color(theme.muted)
+                        .child(fallback.clone())
+                        .into_any_element(),
                 }
             })
             .collect()

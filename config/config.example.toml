@@ -1,7 +1,9 @@
 [launcher]
 hotkey = "alt-space"
-width = 480
-# Keep up to 50 results; the window shows six rows at a time.
+# Base window width in 100% design units: 750 default, clamped to 600-1200.
+# The UI renders at 80% scale (600 points wide by default); preview adds 224 points.
+width = 750
+# Keep up to 50 results; the window shows eleven 27.2pt rows at a time.
 max_results = 50
 
 # Shared-service only. Unset by default, so the backend has no global shortcut

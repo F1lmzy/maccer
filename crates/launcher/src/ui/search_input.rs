@@ -7,9 +7,10 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
-    point, prelude::*, px, relative, size,
+    point, prelude::*, relative, size,
 };
 
+use crate::ui::px;
 use crate::ui::theme::Theme;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -58,6 +59,11 @@ pub(crate) struct SearchInput {
     /// True while the launcher shows the wallpaper strip. The strip owns the
     /// arrow keys there, so this input stops claiming them for the caret.
     filmstrip: bool,
+    placeholder: SharedString,
+    font_size: f32,
+    line_height: f32,
+    field_height: f32,
+    caret_height: f32,
 }
 
 pub(crate) fn bind_keys(cx: &mut App) {
@@ -99,6 +105,43 @@ impl SearchInput {
             events,
             theme: crate::ui::theme::theme(),
             filmstrip: false,
+            placeholder: "search apps".into(),
+            font_size: 18.,
+            line_height: 21.,
+            field_height: 29.,
+            caret_height: 24.,
+        }
+    }
+
+    /// Set the visible placeholder phrase. Kept lowercase/sentence case by the
+    /// caller.
+    pub(crate) fn set_placeholder(&mut self, placeholder: String, cx: &mut Context<Self>) {
+        if self.placeholder.as_ref() != placeholder {
+            self.placeholder = placeholder.into();
+            cx.notify();
+        }
+    }
+
+    /// Update typography and field metrics for a specific surface (header,
+    /// actions overlay search band, provider input).
+    pub(crate) fn set_metrics(
+        &mut self,
+        font_size: f32,
+        line_height: f32,
+        field_height: f32,
+        caret_height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if self.font_size != font_size
+            || self.line_height != line_height
+            || self.field_height != field_height
+            || self.caret_height != caret_height
+        {
+            self.font_size = font_size;
+            self.line_height = line_height;
+            self.field_height = field_height;
+            self.caret_height = caret_height;
+            cx.notify();
         }
     }
 
@@ -466,7 +509,8 @@ impl Element for SearchInputElement {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
+        let line_height = self.input.read(cx).line_height;
+        style.size.height = px(line_height).into();
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(
@@ -480,7 +524,7 @@ impl Element for SearchInputElement {
     ) -> InputPrepaint {
         let input = self.input.read(cx);
         let content = if input.content.is_empty() {
-            SharedString::from("Search…")
+            input.placeholder.clone()
         } else {
             input.content.clone()
         };
@@ -524,12 +568,11 @@ impl Element for SearchInputElement {
         } else {
             vec![base]
         };
-        let line = window.text_system().shape_line(
-            content,
-            style.font_size.to_pixels(window.rem_size()),
-            &runs,
-            None,
-        );
+        let font_size = input.font_size;
+        let caret_height = input.caret_height;
+        let line = window
+            .text_system()
+            .shape_line(content, px(font_size), &runs, None);
         let selected = input.selected_range.clone();
         let cursor_x = line.x_for_index(input.cursor_offset());
         let available_width = (bounds.size.width - px(8.)).max(px(1.));
@@ -541,11 +584,12 @@ impl Element for SearchInputElement {
             input.horizontal_offset
         };
         let (cursor, selection) = if selected.is_empty() {
+            let caret_top = bounds.top() - px((caret_height - f32::from(bounds.size.height)) / 2.);
             (
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_x - horizontal_offset, bounds.top()),
-                        size(px(1.5), bounds.bottom() - bounds.top()),
+                        point(bounds.left() + cursor_x - horizontal_offset, caret_top),
+                        size(px(1.5), px(caret_height)),
                     ),
                     self.theme.foreground,
                 )),
@@ -595,6 +639,7 @@ impl Element for SearchInputElement {
         if let Some(selection) = prepaint.selection.take() {
             window.paint_quad(selection);
         }
+        let line_height = self.input.read(cx).line_height;
         let line = std::mem::replace(
             &mut prepaint.line,
             window
@@ -604,7 +649,7 @@ impl Element for SearchInputElement {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             line.paint(
                 point(bounds.left() - prepaint.horizontal_offset, bounds.top()),
-                window.line_height(),
+                px(line_height),
                 window,
                 cx,
             )
@@ -658,12 +703,17 @@ impl Render for SearchInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .line_height(px(22.))
-            .text_size(px(16.))
+            .w_full()
+            .font_family("Menlo")
+            .line_height(px(self.line_height))
+            .text_size(px(self.font_size))
+            .h(px(self.field_height))
             .child(
                 div()
-                    .h(px(28.))
+                    .h_full()
                     .w_full()
+                    .flex()
+                    .items_center()
                     .overflow_x_hidden()
                     .child(SearchInputElement {
                         input: cx.entity(),

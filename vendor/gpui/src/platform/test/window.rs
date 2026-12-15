@@ -151,6 +151,15 @@ impl PlatformWindow for TestWindow {
         Some(self.0.lock().display.clone())
     }
 
+    fn pointer_display(&self) -> Option<std::rc::Rc<dyn crate::PlatformDisplay>> {
+        Some(self.0.lock().display.clone())
+    }
+
+    fn set_bounds(&mut self, bounds: Bounds<Pixels>) -> anyhow::Result<()> {
+        self.0.lock().bounds = bounds;
+        Ok(())
+    }
+
     fn mouse_position(&self) -> Point<Pixels> {
         Point::default()
     }

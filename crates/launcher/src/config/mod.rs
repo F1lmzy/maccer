@@ -338,7 +338,7 @@ impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             hotkey: "alt-space".into(),
-            width: 480.0,
+            width: 750.0,
             max_results: 50,
         }
     }
@@ -735,12 +735,12 @@ mod tests {
 
     #[test]
     fn compact_width_matches_example_and_partial_configs() {
-        assert_eq!(Config::default().launcher.width, 480.);
+        assert_eq!(Config::default().launcher.width, 750.);
         let partial: Config = toml::from_str("[providers.apps]\nenabled = true").unwrap();
-        assert_eq!(partial.launcher.width, 480.);
+        assert_eq!(partial.launcher.width, 750.);
         let example: Config =
             toml::from_str(include_str!("../../../../config/config.example.toml")).unwrap();
-        assert_eq!(example.launcher.width, 480.);
+        assert_eq!(example.launcher.width, 750.);
     }
 
     #[test]

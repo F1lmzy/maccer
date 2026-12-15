@@ -19,7 +19,7 @@ pub(crate) struct LauncherState {
     selection_explicit: bool,
 }
 
-pub(crate) const MAX_VISIBLE_RESULTS: usize = 6;
+pub(crate) const MAX_VISIBLE_RESULTS: usize = 11;
 
 pub(crate) fn result_limit(max_results: usize) -> usize {
     max_results.max(1)
@@ -99,11 +99,10 @@ impl LauncherState {
         self.selection.reconcile(std::slice::from_ref(item));
     }
 
-    pub fn enter_actions(&mut self, actions: &[Action]) -> bool {
-        // A scope may publish commands while it has no results at all — an empty
-        // theme collection still offers Install — so the panel needs an action
-        // list, not a selection.
-        if self.searching || actions.is_empty() {
+    pub fn enter_actions(&mut self, _actions: &[Action]) -> bool {
+        // The overlay opens even with no actions so it can show "No actions";
+        // it still never opens while results are being replaced.
+        if self.searching {
             return false;
         }
         self.selection_explicit = true;
@@ -330,7 +329,8 @@ mod tests {
         }];
         assert!(state.enter_actions(&actions));
         assert_eq!(state.screen, Some(Screen::Actions));
-        // An empty panel is still not a panel.
-        assert!(!state.enter_actions(&[]));
+        // An empty panel still opens so it can say "No actions".
+        assert!(state.enter_actions(&[]));
+        assert_eq!(state.screen, Some(Screen::Actions));
     }
 }

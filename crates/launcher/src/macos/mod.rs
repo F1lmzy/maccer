@@ -19,6 +19,7 @@ pub mod process;
 pub mod resident;
 mod service_runtime;
 pub mod spotlight;
+pub(crate) mod symbols;
 mod thumbnail_cache;
 pub mod web_preview;
 
@@ -30,6 +31,30 @@ pub use hotkey::{GlobalHotkey, is_activation_event, validate_hotkey};
 pub use platform::{NativePlatform, Platform, configure_accessory_app, mouse_display_bounds};
 pub use service_runtime::{run_service_loop, run_service_loop_with};
 pub use web_preview::{WebHost, WebPreview, WebPreviewEvent};
+
+/// Whether the system asks motion to be reduced. UI animations snap instead of
+/// chasing; tests keep the default path unless they set the flag themselves.
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) fn reduce_motion() -> bool {
+    false
+}
+
+/// Whether the system asks for increased contrast. Muted text becomes full
+/// foreground and distant cards drop their panel wash.
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn increase_contrast() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) fn increase_contrast() -> bool {
+    false
+}
 
 /// Bounded straight-alpha BGRA pixels for one local image, used by preview
 /// assets. The caller owns the size class; this only decodes and caches nothing.

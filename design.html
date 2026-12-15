@@ -1,1823 +1,229 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>maccer — design gallery</title>
-<style>
-/* ─────────────────────────────────────────────────────────────────────────
-   maccer design gallery · free-form playground
-
-   Everything visual is driven by the tokens in :root.
-   Change --surface / --fg / --muted / --accent / --divider and all 34
-   cards follow. The .win block mirrors the GPUI root div in
-   crates/launcher/src/ui/launcher.rs (Render::render), one class per
-   GPUI call, so a rewrite can be read off this file.
-   ───────────────────────────────────────────────────────────────────────── */
-
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>maccer — design gallery</title><style>
 :root {
-  /* ── launcher palette (theme.rs defaults) ─────────────────────────────── */
-  --surface: #1a1a1a;   /* hsla(0,0,.10,1)  */
-  --fg:      #bfbfbf;   /* hsla(0,0,.75,1)  */
-  --muted:   #a6a6a6;   /* hsla(0,0,.65,1)  */
-  --accent:  #d9d9d9;   /* hsla(0,0,.85,1)  */
-  --divider: #3d3d3d;   /* hsla(0,0,.24,1)  */
+  --background: #000000;
+  --foreground: #D3C6AA;
+  --muted: #859289;
+  --accent: #A7C080;
+  --divider: #343F44;
+  --selection: #5C5A4D;
+  --on-selection: #F0E6CC;
+  --symbol: #A7C080;
+  --error: #E67E80;
+  --panel: color-mix(in srgb, var(--foreground) 6%, var(--background));
+  --tsel: color-mix(in srgb, var(--accent) 35%, transparent);
+  --stripe: color-mix(in srgb, var(--selection) 45%, var(--background));
 
-  /* ── geometry ─────────────────────────────────────────────────────────── */
-  --win-r:     12px;    /* rounded(px(12.))          */
-  --row-r:      8px;    /* ROW_RADIUS                */
-  --row-h:     44px;    /* ROW_HEIGHT                */
-  --icon:      24px;    /* ICON_SIZE                 */
-  --head-h:    52px;    /* search header             */
-  --foot-h:    22px;    /* FOOTER_HEIGHT             */
-  --preview-w: 280px;   /* PREVIEW_WIDTH             */
-  --fs:        14px;
-  --lh:        18px;
+  --win-r: 12px;
+  --row-r: 8px;
+  --row-h: 34px;
+  --icon: 25.5px;
+  --head-h: 50px;
+  --foot-h: 40px;
+  --preview-w: 280px;
+  --font: "Menlo", ui-monospace, "SF Mono", monospace;
 
-  --font: "SF Mono", ui-monospace, "Menlo", "JetBrains Mono", monospace;
-
-  /* ── gallery page ─────────────────────────────────────────────────────── */
-  --page:  #f1efeb;
-  --card:  #fbfaf8;
-  --ink:   #1b1a18;
+  --page: #f1efeb;
+  --card: #fbfaf8;
+  --ink: #1b1a18;
   --ink-2: #6d6a64;
-  --hair:  #ddd8cf;
+  --hair: #d9d4cc;
 }
-
 *, *::before, *::after { box-sizing: border-box; }
-
-body {
-  margin: 0;
-  padding: 56px 40px 96px;
-  background: var(--page);
-  color: var(--ink);
-  font: 14px/1.55 -apple-system, "SF Pro Text", ui-sans-serif, system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-}
-
-/* ══ page chrome ════════════════════════════════════════════════════════ */
-
-.page-head { max-width: 760px; margin: 0 0 44px; }
+body { margin: 0; padding: 56px 40px 96px; background: var(--page); color: var(--ink);
+  font: 14px/1.55 -apple-system, "SF Pro Text", ui-sans-serif, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+.page-head { max-width: 780px; margin: 0 0 44px; }
 .kicker { font-size: 12px; color: var(--ink-2); margin-bottom: 12px; }
-.page-head h1 {
-  margin: 0 0 12px;
-  font-size: 34px;
-  line-height: 1.1;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-}
-.lede { margin: 0; font-size: 15px; line-height: 1.6; color: #3d3a35; max-width: 62ch; }
+.page-head h1 { margin: 0 0 12px; font-size: 34px; line-height: 1.1; font-weight: 600; letter-spacing: -0.025em; }
+.lede { margin: 0; font-size: 15px; line-height: 1.6; color: #3d3a35; max-width: 70ch; }
 .lede code { font-family: var(--font); font-size: 13px; background: #e8e4dd; padding: 1px 5px; border-radius: 4px; }
-
 section { margin: 0 0 56px; }
 .sec-head { margin: 0 0 20px; border-top: 1px solid var(--hair); padding-top: 20px; }
-.sec-head h2 {
-  margin: 0 0 4px;
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-}
+.sec-head h2 { margin: 0 0 4px; font-size: 17px; font-weight: 600; letter-spacing: -0.015em; }
 .sec-head p { margin: 0; font-size: 13px; color: var(--ink-2); max-width: 74ch; }
-.sec-head p code { font-family: var(--font); font-size: 12px; color: #4a4740; }
-
 .grid { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
-
-/* ── card ─────────────────────────────────────────────────────────────── */
-
-.card {
-  flex: 0 0 auto;
-  max-width: 100%;
-  margin: 0;
-  padding: 16px;
-  background: var(--card);
-  border: 1px solid var(--hair);
-  border-radius: 16px;
-  box-shadow: 0 1px 1px rgba(28,27,25,.03), 0 10px 24px -22px rgba(28,27,25,.5);
-}
-.card figcaption {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
+.card { flex: 0 0 auto; max-width: 100%; margin: 0; padding: 16px; background: var(--card);
+  border: 1px solid var(--hair); border-radius: 16px; box-shadow: 0 1px 1px rgba(28,27,25,.03), 0 10px 24px -22px rgba(28,27,25,.5); }
+.card figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .card figcaption b { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; }
-.card figcaption span {
-  font-size: 11px;
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
+.card figcaption span { font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .stage { overflow-x: auto; overflow-y: hidden; padding: 4px; }
 
-/* ══ tokens strip ═══════════════════════════════════════════════════════ */
+/* window */
+.win { position: relative; width: 750px; height: 474px; flex: none; display: flex; flex-direction: column;
+  overflow: hidden; background: var(--background); color: var(--foreground); border-radius: var(--win-r);
+  font-family: var(--font); font-size: 13px; line-height: 15px; box-shadow: 0 2px 10px -4px rgba(0,0,0,.55); }
+.win::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--divider); border-radius: var(--win-r); pointer-events: none; }
+.win.w1030 { width: 1030px; }
+.win.w984 { width: 984px; height: 348px; }
+.win.w760 { width: 760px; height: 298px; }
 
-.swatches { display: flex; flex-wrap: wrap; gap: 8px; }
-.swatch {
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px 12px 8px 8px;
-  background: var(--card);
-  border: 1px solid var(--hair);
-  border-radius: 999px;
-  font-size: 12px;
-}
-.swatch i {
-  width: 18px; height: 18px; border-radius: 6px; display: block;
-  box-shadow: inset 0 0 0 1px rgba(0,0,0,.14);
-}
-.swatch em { font-style: normal; color: var(--ink-2); font-family: var(--font); font-size: 11px; }
-
-/* ══ the launcher window ════════════════════════════════════════════════ */
-
-.win {
-  /* derived tints resolve against this element's --accent, so a
-     [data-theme] override below retints everything for free */
-  --sel:   color-mix(in srgb, var(--accent) 14%, transparent); /* selection_fill() */
-  --panel: color-mix(in srgb, var(--accent)  6%, transparent); /* panel_fill()     */
-  --tsel:  color-mix(in srgb, var(--accent) 35%, transparent); /* text_selection() */
-
-  width: 480px;
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--surface);
-  color: var(--fg);
-  border: 1px solid var(--divider);
-  border-radius: var(--win-r);
-  font-family: var(--font);
-  font-size: var(--fs);
-  line-height: var(--lh);
-  box-shadow: 0 2px 6px -2px rgba(0,0,0,.4);
-}
-.win.w760 { width: 760px; }   /* 480 + PREVIEW_WIDTH */
-.win.w984 { width: 984px; }   /* FILMSTRIP_WIDTH     */
-.win.h364 { height: 364px; }  /* Output screen       */
-
-/* ── search header ────────────────────────────────────────────────────── */
-
-.bar {
-  height: var(--head-h);
-  flex: none;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--divider);
-}
-.field {
-  height: 28px;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  overflow: hidden;
-  white-space: pre;
-  font-size: 16px;
-  line-height: 22px;
-}
+/* header */
+.bar { height: 50px; flex: none; padding: 11px 12px 0; border-bottom: 1px solid var(--divider); }
+.field { height: 29px; display: flex; align-items: center; overflow: hidden; white-space: pre; font-size: 18px; line-height: 21px; color: var(--foreground); }
 .field .ph { color: var(--muted); }
-.field mark { background: var(--tsel); color: inherit; }
-.caret {
-  width: 1.5px;
-  height: 24px;
-  flex: none;
-  background: var(--fg);
-  animation: blink 1.06s infinite;
-}
+.caret { width: 1.5px; height: 24px; flex: none; margin-left: 1px; background: var(--foreground); animation: blink 1.06s infinite; }
 @keyframes blink { 0%, 50% { opacity: 1 } 50.01%, 100% { opacity: 0 } }
 
-/* ── body / rows ──────────────────────────────────────────────────────── */
+/* body */
+.body { height: 384px; flex: none; display: flex; overflow: hidden; position: relative; }
+.list { width: 750px; flex: none; height: 384px; overflow: hidden; padding-top: 0; }
+.w1030 .list { width: 750px; }
+.row { position: relative; height: 34px; margin: 0 8px; padding: 0 8px 0 4px; border-radius: 8px; display: flex; align-items: center; gap: 6px; color: var(--foreground); }
+.row.sel { background: var(--selection); color: var(--on-selection); }
+.row.sel .meta-col { color: var(--on-selection); }
+.row.sel.accent::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 2px; border-radius: 2px; background: var(--accent); }
+.ico { width: 25.5px; height: 25.5px; flex: none; display: grid; place-items: center; }
+.ico.app { border-radius: 22%; background: linear-gradient(145deg, var(--art1), var(--art2)); box-shadow: inset 0 1px 1px rgba(255,255,255,.35); }
+.ico.app i { display: block; width: 11px; height: 11px; border-radius: 30% 30% 45% 45%; background: rgba(255,255,255,.86); }
+.ico.sym { color: var(--symbol); font-size: 17.85px; line-height: 19px; }
+.title { flex: 1; min-width: 0; font-size: 16px; line-height: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta-col { flex: none; text-align: left; font-size: 13px; line-height: 15px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-slot { width: 12px; height: 12px; flex: none; display: grid; place-items: center; }
+.spin { width: 12px; height: 12px; flex: none; border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0 25%, currentColor 25% 100%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1.5px));
+  animation: spin-turn .9s linear infinite; color: var(--muted); }
+@keyframes spin-turn { to { transform: rotate(1turn); } }
 
-.body { display: flex; padding: 4px 0; }
-.rows { flex: 1; min-width: 0; padding: 0 8px; }
+.empty { height: 384px; display: flex; align-items: center; justify-content: center; font-size: 13px; line-height: 17px; color: var(--muted); }
+.err { height: 24px; padding: 0 12px; display: flex; align-items: center; font-size: 12px; line-height: 16px; color: var(--error); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.row {
-  position: relative;
-  height: var(--row-h);
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 8px;
-  border-radius: var(--row-r);
-  color: var(--fg);
-}
-.row.sel { background: var(--sel); }
-.row.sel::before {
-  content: "";
-  position: absolute;
-  left: 0; top: 12px; bottom: 12px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-}
-
-.ico {
-  width: var(--icon);
-  height: var(--icon);
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: 6px;
-  font-size: 11px;
-  line-height: 1;
-  overflow: hidden;
-}
-.ico.glyph { background: var(--panel); color: var(--muted); }
-.ico.tile {
-  color: #fff;
-  font-weight: 600;
-  font-size: 11.5px;
-  background:
-    radial-gradient(120% 120% at 30% 18%,
-      color-mix(in srgb, var(--t) 52%, #fff) 0%,
-      var(--t) 58%,
-      color-mix(in srgb, var(--t) 74%, #000) 100%);
-}
-
-.meta { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
-.title { font-size: 14px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sub   { font-size: 11px; line-height: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* action rows have no icon and go quiet until selected */
-.row.act { color: var(--muted); }
-.row.act.sel { color: var(--fg); }
-
-/* ── empty / error ────────────────────────────────────────────────────── */
-
-.empty {
-  height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  color: var(--muted);
-}
-.err {
-  height: 24px;
-  flex: none;
-  padding: 0 16px;
-  font-size: 11px;
-  line-height: 14px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ── preview pane ─────────────────────────────────────────────────────── */
-
-.preview {
-  position: relative;
-  width: var(--preview-w);
-  flex: none;
-  border-left: 1px solid var(--divider);
-  padding: 12px 16px;
-  overflow: hidden;
-  contain: size;
-  font-size: 12px;
-  line-height: 17px;
-}
-.preview.mono { font-family: var(--font); white-space: pre-wrap; word-break: break-word; }
-.preview .caption { font-size: 10px; line-height: 14px; color: var(--muted); }
-.preview .block { margin-bottom: 8px; }
-.preview .value { font-size: 18px; line-height: 24px; }
-.preview .trunc {
-  position: absolute; left: 0; right: 0; bottom: 0;
-  padding: 20px 16px 12px;
-  background: var(--surface);
-  color: var(--muted); white-space: normal;
-}
-
-.figure { height: 240px; display: grid; place-items: center; }
-.figure .art {
-  width: 248px;
-  height: 165px;
-  border-radius: 2px;
-  background:
-    radial-gradient(80% 70% at 18% 12%, #f6d7a8 0%, transparent 60%),
-    radial-gradient(70% 60% at 88% 82%, #8c4a2f 0%, transparent 65%),
-    linear-gradient(165deg, #23304a 0%, #3d5a7a 46%, #c98a5c 100%);
-}
-.figure .page {
-  width: 186px;
-  height: 240px;
-  border-radius: 2px;
-  background: #f4f2ee;
-  box-shadow: 0 1px 4px rgba(0,0,0,.4);
-  padding: 20px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+/* preview */
+.preview { width: 280px; height: 384px; flex: none; border-left: 1px solid var(--divider); padding: 12px 16px; overflow: hidden; font-size: 13px; line-height: 17px; color: var(--foreground); }
+.pblock { margin-bottom: 8px; }
+.bodytext { font-size: 13px; line-height: 17px; }
+.caption { font-size: 11px; line-height: 14px; color: var(--muted); }
+.padnote { font-size: 11px; line-height: 14px; color: var(--muted); margin-top: 8px; }
+.loading, .unavailable { font-size: 13px; line-height: 17px; color: var(--muted); }
+.mdr { height: 31px; display: flex; align-items: center; border-radius: 6px; padding: 0 6px; font-size: 13px; line-height: 15px; }
+.mdr.odd { background: var(--stripe); }
+.mdr .lbl { width: 40%; flex: none; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 6px; }
+.mdr .val { width: 60%; flex: none; text-align: right; color: var(--foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.figure { height: 260px; display: grid; place-items: center; }
+.figure .art { width: 248px; height: 165px; border-radius: 2px;
+  background: radial-gradient(80% 70% at 18% 12%, #f6d7a8 0%, transparent 60%), radial-gradient(70% 60% at 88% 82%, #8c4a2f 0%, transparent 65%), linear-gradient(165deg, #23304a 0%, #3d5a7a 46%, #c98a5c 100%); }
+.figure .page { width: 186px; height: 240px; border-radius: 2px; background: #f4f2ee; box-shadow: 0 1px 4px rgba(0,0,0,.4); padding: 20px 16px; display: flex; flex-direction: column; gap: 8px; }
 .figure .page i { display: block; height: 3px; border-radius: 2px; background: #cfcbc4; }
 .figure .page i.t { height: 7px; width: 62%; background: #a9a49b; margin-bottom: 4px; }
 
-/* ── confirmation prompt ──────────────────────────────────────────────── */
+/* footer + keycaps */
+.foot { height: 40px; flex: none; border-top: 1px solid var(--divider); padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 13px; line-height: 15px; }
+.foot .left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.foot .count { color: var(--foreground); font-variant-numeric: tabular-nums; }
+.status { color: var(--muted); }
+.status.success { color: var(--accent); }
+.status.error { color: var(--error); }
+.foot .right { display: flex; align-items: center; gap: 16px; flex: none; }
+.hint { display: flex; align-items: center; gap: 8px; height: 24px; flex: none; font-size: 13px; line-height: 15px; color: var(--foreground); }
+.keys { display: flex; align-items: center; gap: 4px; flex: none; }
+.key { width: 18px; min-width: 18px; height: 18px; display: grid; place-items: center; border: 1.5px solid var(--muted); border-radius: 4px; font-size: 11px; line-height: 13px; color: var(--foreground); }
+.key.esc { width: 31px; }
+.on-sel .lbl, .on-sel .key { color: var(--on-selection); }
+.on-sel .key { border-color: var(--on-selection); }
 
-.confirm {
-  flex: none;
-  margin: 8px 8px 0;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  border: 1px solid var(--divider);
-  border-radius: var(--row-r);
-  background: var(--sel);
-}
-.confirm .msg { font-size: 12px; line-height: 17px; max-height: 128px; overflow: hidden; }
-.confirm .acts {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 10px;
-  line-height: 14px;
-  color: var(--muted);
-}
+/* actions overlay */
+.menu { position: absolute; right: 8px; bottom: 44px; width: 320px; border: 1px solid var(--divider); border-radius: 10px; background: var(--background); padding: 4px 0; display: flex; flex-direction: column; overflow: hidden; }
+.arow { position: relative; height: 34px; margin: 0 4px; padding: 0 8px; border-radius: 6px; display: flex; align-items: center; gap: 6px; font-size: 14px; line-height: 16px; color: var(--foreground); flex: none; }
+.arow .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arow.sel { background: var(--selection); color: var(--on-selection); }
+.arow.sel .key { color: var(--on-selection); border-color: var(--on-selection); }
+.arow.muted { color: var(--muted); }
+.search-band { height: 34px; flex: none; border-top: 1px solid var(--divider); padding: 0 10px; display: flex; align-items: center; font-size: 14px; line-height: 16px; color: var(--foreground); white-space: pre; overflow: hidden; }
+.search-band .ph { color: var(--muted); }
+
+/* confirm + provider input */
+.confirm { margin: 8px 8px 0; padding: 8px; border: 1px solid var(--divider); border-radius: 8px; background: var(--selection); color: var(--on-selection); display: flex; flex-direction: column; gap: 4px; }
+.confirm .msg { font-size: 13px; line-height: 17px; max-height: 128px; overflow: hidden; color: var(--on-selection); }
+.confirm .acts { display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 15px; color: var(--on-selection); }
 .confirm .acts .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inputbox { margin: 8px 8px 0; padding: 12px; border: 1px solid var(--divider); border-radius: 8px; background: var(--background); display: flex; flex-direction: column; gap: 8px; }
+.ititle { font-size: 16px; line-height: 19px; color: var(--foreground); }
+.ilabel { font-size: 13px; line-height: 15px; color: var(--muted); }
+.ifield { height: 34px; border: 1px solid var(--divider); border-radius: 6px; display: flex; align-items: center; padding: 0 8px; font-size: 16px; line-height: 19px; white-space: pre; overflow: hidden; }
+.ifield .ph { color: var(--muted); }
+.ioption { height: 34px; border-radius: 6px; padding: 0 8px; display: flex; align-items: center; font-size: 14px; line-height: 16px; color: var(--foreground); }
+.ioption.sel { background: var(--selection); color: var(--on-selection); }
+.iacts { display: flex; align-items: center; gap: 16px; font-size: 13px; line-height: 15px; }
 
-/* ── action running ───────────────────────────────────────────────────── */
+/* output */
+.out-head { height: 24px; padding: 0 12px; display: flex; align-items: center; font-size: 13px; line-height: 15px; color: var(--muted); }
+.out-body { margin: 12px; height: 336px; border: 1px solid var(--divider); border-radius: 8px; padding: 12px; font-size: 12px; line-height: 16px; color: var(--foreground); white-space: pre-wrap; overflow: hidden; flex: none; }
 
-/* the row that launched the in-flight action carries the arc at its right
-   edge, inside its own box; every other row is untouched */
-.row .lbl {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.row .spin { flex: none; }
-.spin {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  border-radius: 50%;
-  background: conic-gradient(from 0deg, transparent 0 25%, var(--muted) 25% 100%);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
-  animation: spin-turn 1s linear infinite;
-}
-@keyframes spin-turn { to { transform: rotate(1turn); } }
-
-/* ── output screen ────────────────────────────────────────────────────── */
-
-.out-head {
-  height: 24px;
-  flex: none;
-  padding: 0 16px;
-  display: flex;
-  align-items: center;
-  font-size: 11px;
-  color: var(--muted);
-}
-.out {
-  margin: 0 16px 12px;
-  height: 240px;
-  padding: 12px;
-  overflow: hidden;
-  border: 1px solid var(--divider);
-  border-radius: var(--row-r);
-  background: var(--panel);
-  font-size: 12px;
-  line-height: 18px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-/* ── footer ───────────────────────────────────────────────────────────── */
-
-.foot {
-  height: var(--foot-h);
-  flex: none;
-  margin-top: auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 16px;
-  font-size: 10px;
-  line-height: 14px;
-  color: var(--muted);
-}
-.foot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.foot .count { flex: none; font-variant-numeric: tabular-nums; }
-
-/* ── filmstrip ────────────────────────────────────────────────────────── */
-
-.strip { position: relative; height: var(--strip-h, 258px); overflow: hidden; }
-.frame { position: absolute; overflow: hidden; border: 1px solid var(--divider); border-radius: 6px; }
+/* filmstrip */
+.stripbody { height: auto; flex: 1; flex-direction: column; align-items: center; overflow: hidden; }
+.stripwin .bar .field { font-size: 18px; }
+.strip { width: 984px; height: 258px; flex: none; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.strip.themes { width: 760px; height: 208px; }
+.frame { position: relative; flex: none; height: auto; overflow: hidden; border: 1px solid var(--divider); border-radius: 6px; background: #111; }
 .frame.on { border-color: var(--accent); border-radius: 8px; }
-.frame .art { position: absolute; inset: 0; }
-.frame .dim { position: absolute; inset: 0; background: var(--surface); }
-
-/* A theme frame is the card itself, but only while it holds focus: the theme's
-   own surface, its six accents, its name. Distance drops the frame back to a
-   neutral surface and keeps the palette, so a light theme at the edge can never
-   outshine the one you are looking at. The dot marks the theme the desktop is
-   wearing. */
-.frame.pal { background: var(--panel); color: var(--muted); }
-.frame.pal.on { background: var(--bg); color: var(--fg); }
-.frame.pal .dots {
-  position: absolute; left: 0; right: 0; top: var(--dots-top, 72px);
-  display: flex; justify-content: center;
-  gap: var(--dot-gap, 10px);
-}
-.frame.pal .dots i {
-  display: block;
-  width: var(--dot, 12px); height: var(--dot, 12px);
-  border-radius: 50%;
-}
-.frame.pal .nm {
-  position: absolute; left: 0; right: 0; bottom: var(--name-bottom, 32px);
-  padding: 0 var(--pad-x, 16px);
-  text-align: center;
-  font-size: var(--nm, 13px);
-  line-height: 1.25;
-  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-}
-.frame.pal .live {
-  position: absolute; top: 10px; right: 10px;
-  width: 5px; height: 5px; border-radius: 50%;
-  background: var(--accent);
-}
-
-/* ══ palette overrides ══════════════════════════════════════════════════ */
-
-.win[data-theme="mocha"] {
-  --surface: #1e1e2e; --fg: #cdd6f4; --muted: #7f849c;
-  --accent: #cba6f7; --divider: #313244;
-}
-.win[data-theme="gruvbox"] {
-  --surface: #1d2021; --fg: #ebdbb2; --muted: #a89984;
-  --accent: #fabd2f; --divider: #3c3836;
-}
-.win[data-theme="dawn"] {
-  --surface: #faf4ed; --fg: #575279; --muted: #797593;
-  --accent: #907aa9; --divider: #dfdad9;
-}
-
-/* ══ colophon ═══════════════════════════════════════════════════════════ */
-
-.colophon {
-  max-width: 74ch;
-  margin-top: 8px;
-  padding-top: 20px;
-  border-top: 1px solid var(--hair);
-  font-size: 13px;
-  color: var(--ink-2);
-}
-.colophon b { color: var(--ink); font-weight: 600; }
-.colophon code { font-family: var(--font); font-size: 12px; color: #4a4740; }
-</style>
-</head>
-<body>
-
-<header class="page-head">
-  <div class="kicker">maccer · GPUI frontend · crates/launcher/src/ui</div>
-  <h1>Design gallery</h1>
-  <p class="lede">
-    Every state the launcher can currently render, at its real size. Free-form — nothing here is
-    bound to GPUI. Edit the tokens in <code>:root</code> and all 34 cards follow; edit any card
-    in place to try a layout. The rules are in <code>design/DESIGN.md</code>, the values in
-    <code>design/design-system.yaml</code>, and <code>node design/check.mjs</code> fails when a
-    card claims a size it does not render or drifts off the 16px gutter. The eventual rewrite in <code>launcher.rs</code> reads straight
-    off the class names: <code>.win</code> is the root div, <code>.bar</code> the 52px search
-    header, <code>.row</code> a 44pt result, <code>.preview</code> the 280pt pane.
-  </p>
-</header>
-
-<section>
-  <div class="sec-head">
-    <h2>Palette</h2>
-    <p>The five semantic roles from <code>theme.rs</code>. A service palette maps onto these and
-       nothing else; row tints are derived from <code>--accent</code> at 14 / 6 / 35 %.</p>
-  </div>
-  <div class="swatches">
-    <div class="swatch"><i style="background:#1a1a1a"></i>surface <em>#1a1a1a</em></div>
-    <div class="swatch"><i style="background:#bfbfbf"></i>foreground <em>#bfbfbf</em></div>
-    <div class="swatch"><i style="background:#a6a6a6"></i>muted <em>#a6a6a6</em></div>
-    <div class="swatch"><i style="background:#d9d9d9"></i>accent <em>#d9d9d9</em></div>
-    <div class="swatch"><i style="background:#3d3d3d"></i>divider <em>#3d3d3d</em></div>
-    <div class="swatch"><i style="background:#2a2a2a"></i>selection 14% <em>accent</em></div>
-    <div class="swatch"><i style="background:#212121"></i>panel 6% <em>accent</em></div>
-  </div>
-</section>
-
-
-<!-- ══════════════════════════════════════════════════════════════════════
-     1 · search & shell states
-     ══════════════════════════════════════════════════════════════════════ -->
-<section>
-  <div class="sec-head">
-    <h2>Search &amp; shell states</h2>
-    <p>The six things the popup can be doing while it is a list. Window height is
-       <code>84 + rows×44</code> clamped to 400, so the cards get shorter as results thin out.</p>
-  </div>
-  <div class="grid">
-
-    <!-- ── default ── -->
-    <figure class="card">
-      <figcaption><b>Search · default</b><span>480 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">s<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico tile" style="--t:#0a84ff">S</span>
-                <div class="meta"><div class="title">Safari</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#3a76f0">S</span>
-                <div class="meta"><div class="title">Signal</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#f7b500">S</span>
-                <div class="meta"><div class="title">Sketch</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#611f69">S</span>
-                <div class="meta"><div class="title">Slack</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#1db954">S</span>
-                <div class="meta"><div class="title">Spotify</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">↗</span>
-                <div class="meta">
-                  <div class="title">Search with Google</div>
-                  <div class="sub">Web</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/12</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── provider home ── -->
-    <figure class="card">
-      <figcaption><b>Search · empty (provider home)</b><span>480 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field"><span class="caret"></span><span class="ph">Search…</span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel"><div class="title">Applications</div></div>
-              <div class="row"><div class="title">Web Search</div></div>
-              <div class="row"><div class="title">Files</div></div>
-              <div class="row"><div class="title">Clipboard</div></div>
-              <div class="row"><div class="title">Themes</div></div>
-              <div class="row"><div class="title">Wallpapers</div></div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/6</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── searching ── -->
-    <figure class="card">
-      <figcaption><b>Search · searching</b><span>480 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">doc<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico tile" style="--t:#5c6bc0">D</span>
-                <div class="meta"><div class="title">Docker</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#2d3748">D</span>
-                <div class="meta"><div class="title">Dash</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#e05d44">D</span>
-                <div class="meta"><div class="title">Discord</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta">
-                  <div class="title">docs/</div>
-                  <div class="sub">~/Documents/maccer</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">design.html</div>
-                  <div class="sub">~/Documents/maccer</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">↗</span>
-                <div class="meta">
-                  <div class="title">Search with Google</div>
-                  <div class="sub">Web</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>Searching…</span><span class="count">1/8</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── no results ── -->
-    <figure class="card">
-      <figcaption><b>Search · no results</b><span>480 × 128</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">zzzz<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows"><div class="empty">No results</div></div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── inline error ── -->
-    <figure class="card">
-      <figcaption><b>Search · inline error</b><span>480 × 284</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">/ rep<span class="caret"></span></div></div>
-          <div class="err">files: fd not found — install it with brew install fd</div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">report.pdf</div>
-                  <div class="sub">~/Documents/2024</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta">
-                  <div class="title">reports/</div>
-                  <div class="sub">~/Documents/2024</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">replace-history.md</div>
-                  <div class="sub">~/Documents/maccer/docs</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">repo-index.sqlite3</div>
-                  <div class="sub">~/Library/Caches/maccer</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/4</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── in flight ── -->
-    <figure class="card">
-      <figcaption><b>Search · action running</b><span>480 × 216</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">> npm run build<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">›</span>
-                <div class="meta">
-                  <div class="title">Run: npm run build</div>
-                  <div class="sub">Explicit shell command · 30s timeout</div>
-                </div>
-                <span class="spin"></span>
-              </div>
-              <div class="row">
-                <span class="ico glyph">›</span>
-                <div class="meta">
-                  <div class="title">Deploy staging</div>
-                  <div class="sub">Configured shell command</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">›</span>
-                <div class="meta">
-                  <div class="title">Open dotfiles</div>
-                  <div class="sub">Configured shell command</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>Running… · Esc Cancel</span><span class="count">1/3</span></div>
-        </div>
-      </div>
-    </figure>
-
-  </div>
-</section>
-
-
-<!-- ══════════════════════════════════════════════════════════════════════
-     2 · provider result lists
-     ══════════════════════════════════════════════════════════════════════ -->
-<section>
-  <div class="sec-head">
-    <h2>Providers</h2>
-    <p>One card per result source. Applications suppress their subtitle (the name is the whole
-       row); everything else shows a subtitle, falling back to a capitalised provider name.
-       Glyph icons live in a 24pt tile at 11px; real app icons are 24×24 images.</p>
-  </div>
-  <div class="grid">
-
-    <!-- ── applications ── -->
-    <figure class="card">
-      <figcaption><b>Applications</b><span>480 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">saf<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico tile" style="--t:#0a84ff">S</span>
-                <div class="meta"><div class="title">Safari</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#3a76f0">S</span>
-                <div class="meta"><div class="title">Signal</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#f7b500">S</span>
-                <div class="meta"><div class="title">Sketch</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#611f69">S</span>
-                <div class="meta"><div class="title">Slack</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#1db954">S</span>
-                <div class="meta"><div class="title">Spotify</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#2a475e">S</span>
-                <div class="meta"><div class="title">Steam</div></div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/10</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── files ── -->
-    <figure class="card">
-      <figcaption><b>Files</b><span>480 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">/ rpt<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">q4-report.pdf</div>
-                  <div class="sub">~/Documents/2024</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">q3-report.pdf</div>
-                  <div class="sub">~/Documents/2024</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta">
-                  <div class="title">reports/</div>
-                  <div class="sub">~/Documents</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">report-template.md</div>
-                  <div class="sub">~/Documents/maccer/docs</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">rcpt-2024-11.png</div>
-                  <div class="sub">~/Pictures/Receipts</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">rpt.rb</div>
-                  <div class="sub">~/src/tools</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/50</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── calculator ── -->
-    <figure class="card">
-      <figcaption><b>Calculator</b><span>480 × 128</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">= 17*84<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">=</span>
-                <div class="meta">
-                  <div class="title">1428</div>
-                  <div class="sub">Calculator</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/1</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── clipboard ── -->
-    <figure class="card">
-      <figcaption><b>Clipboard</b><span>480 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">:<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">▸</span>
-                <div class="meta">
-                  <div class="title">https://github.com/zed-industries/gpui</div>
-                  <div class="sub">Text clipboard</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">cargo run -p launcher -- --show</div>
-                  <div class="sub">Text clipboard</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI…</div>
-                  <div class="sub">Pinned</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">Let me check the render path first — the row tint looks…</div>
-                  <div class="sub">Text clipboard</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta">
-                  <div class="title">~/Documents/maccer</div>
-                  <div class="sub">Text clipboard</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta">
-                  <div class="title">2024-11-05T14:17:03Z</div>
-                  <div class="sub">Text clipboard</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/6</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── shell ── -->
-    <figure class="card">
-      <figcaption><b>Shell / Commands</b><span>480 × 216</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">><span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">›</span>
-                <div class="meta">
-                  <div class="title">Deploy staging</div>
-                  <div class="sub">Configured shell command</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">›</span>
-                <div class="meta">
-                  <div class="title">Open dotfiles</div>
-                  <div class="sub">Configured shell command</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">›</span>
-                <div class="meta">
-                  <div class="title">Rebuild file index</div>
-                  <div class="sub">Configured shell command</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/3</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── web ── -->
-    <figure class="card">
-      <figcaption><b>Web search</b><span>480 × 172</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">rust async<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">↗</span>
-                <div class="meta">
-                  <div class="title">Search with Google</div>
-                  <div class="sub">Web</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">↗</span>
-                <div class="meta">
-                  <div class="title">Search with DuckDuckGo</div>
-                  <div class="sub">Web</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/2</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── themes ── -->
-    <figure class="card">
-      <figcaption><b>Themes</b><span>480 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">themes<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">◐</span>
-                <div class="meta">
-                  <div class="title">Catppuccin Mocha</div>
-                  <div class="sub">catppuccin-mocha · dark · preview · 4 wallpapers</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">◐</span>
-                <div class="meta">
-                  <div class="title">Catppuccin Latte</div>
-                  <div class="sub">catppuccin-latte · light · preview · 4 wallpapers</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">◐</span>
-                <div class="meta">
-                  <div class="title">Gruvbox Dark</div>
-                  <div class="sub">gruvbox-dark · dark · preview · 1 wallpaper</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">◐</span>
-                <div class="meta">
-                  <div class="title">Nord</div>
-                  <div class="sub">nord · dark · preview · no wallpaper</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">◐</span>
-                <div class="meta">
-                  <div class="title">Rosé Pine Dawn</div>
-                  <div class="sub">rose-pine-dawn · light · preview · 2 wallpapers</div>
-                </div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">◐</span>
-                <div class="meta">
-                  <div class="title">Tokyo Night</div>
-                  <div class="sub">tokyo-night · dark · preview · 3 wallpapers</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/9</span></div>
-        </div>
-      </div>
-    </figure>
-
-  </div>
-</section>
-
-
-<!-- ══════════════════════════════════════════════════════════════════════
-     3 · preview pane
-     ══════════════════════════════════════════════════════════════════════ -->
-<section>
-  <div class="sec-head">
-    <h2>Preview pane</h2>
-    <p>Cmd-Shift-P adds a 280pt pane to the right and grows the window to 760. The pane is
-       <code>border-left: 1px divider</code>, 16px side padding, 12px text on 17px. At least
-       five rows stay visible so the list never collapses under it.</p>
-  </div>
-  <div class="grid">
-
-    <!-- ── text ── -->
-    <figure class="card">
-      <figcaption><b>Preview · text</b><span>760 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win w760">
-          <div class="bar"><div class="field">/ config<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">config.example.toml</div><div class="sub">~/Documents/maccer/config</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">config.toml</div><div class="sub">~/.config/maccer</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta"><div class="title">config/</div><div class="sub">~/Documents/maccer</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">config.rs</div><div class="sub">~/Documents/maccer/crates/launcher/src</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">configuration.md</div><div class="sub">~/Documents/maccer/docs</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta"><div class="title">conf.d/</div><div class="sub">/opt/homebrew/etc</div></div>
-              </div>
-            </div>
-            <div class="preview mono">[launcher]
-hotkey = "alt-space"
-width = 480
-max_results = 50
-
-[providers.apps]
-enabled = true
-prefix = "/apps"
-priority = 100
-default_search = true
-max_results = 10
-
-[providers.files]
-enabled = true
-prefix = "/"
-priority = 80</div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/50</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── text truncated ── -->
-    <figure class="card">
-      <figcaption><b>Preview · text, 64 KiB cap</b><span>760 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win w760">
-          <div class="bar"><div class="field">/ log<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">service.log</div><div class="sub">~/Library/Logs/maccer</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">launcher.log</div><div class="sub">~/Library/Logs/maccer</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">install.log</div><div class="sub">/var/log</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta"><div class="title">logs/</div><div class="sub">~/Documents/maccer</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">login-items.plist</div><div class="sub">~/Library/LaunchAgents</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">logrotate.conf</div><div class="sub">/opt/homebrew/etc</div></div>
-              </div>
-            </div>
-            <div class="preview mono">2024-11-05T14:17:03Z DEBUG ui_render_wait stage="ui_apply"
-  duration_ms=0.41 elapsed_ms=1.02
-2024-11-05T14:17:03Z DEBUG preview stage="ui_apply"
-  duration_ms=0.88 elapsed_ms=2.14
-2024-11-05T14:17:04Z DEBUG icon loaded bundle="Safari.app"
-  bytes=3184 elapsed_ms=6.20
-2024-11-05T14:17:04Z WARN  hotkey conflict: alt-space
-  already registered by "Raycast"
-2024-11-05T14:17:05Z DEBUG search delivered generation=41
-  items=12 elapsed_ms=0.71<div class="trunc">First 64 KiB shown. Use Quick Look for the full file.</div></div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/50</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── image ── -->
-    <figure class="card">
-      <figcaption><b>Preview · image</b><span>760 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win w760">
-          <div class="bar"><div class="field">/ shot<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">shot-2024-11-05.png</div><div class="sub">~/Desktop</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">shot-2024-11-04.png</div><div class="sub">~/Desktop</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">shot-2024-11-03.png</div><div class="sub">~/Desktop</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta"><div class="title">screenshots/</div><div class="sub">~/Pictures</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">shot-2024-10-29.png</div><div class="sub">~/Desktop</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">shot-2024-10-28.png</div><div class="sub">~/Desktop</div></div>
-              </div>
-            </div>
-            <div class="preview">
-              <div class="figure"><div class="art"></div></div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/50</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── pdf ── -->
-    <figure class="card">
-      <figcaption><b>Preview · PDF (Quick Look thumbnail)</b><span>760 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win w760">
-          <div class="bar"><div class="field">/ report<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">q4-report.pdf</div><div class="sub">~/Documents/2024</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">q3-report.pdf</div><div class="sub">~/Documents/2024</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">report-template.md</div><div class="sub">~/Documents/maccer/docs</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta"><div class="title">reports/</div><div class="sub">~/Documents</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">annual-report-2023.pdf</div><div class="sub">~/Documents/Archive</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">report.typ</div><div class="sub">~/src/paper</div></div>
-              </div>
-            </div>
-            <div class="preview">
-              <div class="figure"><div class="page">
-                <i class="t"></i>
-                <i style="width:100%"></i><i style="width:92%"></i><i style="width:97%"></i><i style="width:70%"></i>
-                <i style="width:100%;margin-top:8px"></i><i style="width:88%"></i><i style="width:94%"></i><i style="width:52%"></i>
-                <i style="width:100%;margin-top:8px"></i><i style="width:81%"></i><i style="width:96%"></i><i style="width:64%"></i>
-              </div></div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/50</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── loading ── -->
-    <figure class="card">
-      <figcaption><b>Preview · loading</b><span>760 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win w760">
-          <div class="bar"><div class="field">/ video<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">demo.mov</div><div class="sub">~/Movies</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">demo-2.mov</div><div class="sub">~/Movies</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta"><div class="title">videos/</div><div class="sub">~/Documents/maccer/docs</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">demo.gif</div><div class="sub">~/Desktop</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">video-preview.mp4</div><div class="sub">~/Downloads</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">demo.srt</div><div class="sub">~/Movies</div></div>
-              </div>
-            </div>
-            <div class="preview">Loading preview…</div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/50</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── unavailable ── -->
-    <figure class="card">
-      <figcaption><b>Preview · unavailable</b><span>760 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win w760">
-          <div class="bar"><div class="field">/ archive<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">backup-2024.tar.zst</div><div class="sub">~/Archives</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▸</span>
-                <div class="meta"><div class="title">archives/</div><div class="sub">~/Documents</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">Archive.zip</div><div class="sub">~/Downloads</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">maccer-0.4.2.dmg</div><div class="sub">~/Downloads</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">archive-index.bin</div><div class="sub">~/Library/Caches/maccer</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">▤</span>
-                <div class="meta"><div class="title">.archives.json</div><div class="sub">~/Documents</div></div>
-              </div>
-            </div>
-            <div class="preview">No preview available</div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/50</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <!-- ── application details ── -->
-    <figure class="card">
-      <figcaption><b>Preview · application details</b><span>760 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win w760">
-          <div class="bar"><div class="field">safari<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico tile" style="--t:#0a84ff">S</span>
-                <div class="meta"><div class="title">Safari</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#0a84ff">S</span>
-                <div class="meta"><div class="title">Safari Technology Preview</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#f7b500">S</span>
-                <div class="meta"><div class="title">Sketch</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#3a76f0">S</span>
-                <div class="meta"><div class="title">Signal</div></div>
-              </div>
-              <div class="row">
-                <span class="ico tile" style="--t:#611f69">S</span>
-                <div class="meta"><div class="title">Slack</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">↗</span>
-                <div class="meta"><div class="title">Search with Google</div><div class="sub">Web</div></div>
-              </div>
-            </div>
-            <div class="preview">
-              <div class="block"><div class="caption">Name</div><div>Safari</div></div>
-              <div class="block"><div class="caption">Type</div><div>Application</div></div>
-              <div class="block"><div class="caption">Application ID</div><div>app_7f3c9a21e0</div></div>
-              <div class="block"><div class="caption">Description</div><div>Web browser</div></div>
-              <div class="block">
-                <div style="width:72px;height:72px;border-radius:4px;background:radial-gradient(120% 120% at 30% 18%,#8fc3ff,#0a84ff 58%,#0055b3)"></div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/4</span></div>
-        </div>
-      </div>
-    </figure>
-
-  </div>
-</section>
-
-
-<!-- ══════════════════════════════════════════════════════════════════════
-     4 · action menus
-     ══════════════════════════════════════════════════════════════════════ -->
-<section>
-  <div class="sec-head">
-    <h2>Action menus · ⌘K</h2>
-    <p>Same 44pt rows, no icons. Unselected actions go muted so the highlighted one carries the
-       weight. Six visible at a time — the Files menu has seven and scrolls. Footer switches to
-       <code>↵ Run · Esc Back</code>. A sent action spins in the row that launched it — the
-       row's own box carries a 12px arc at its right edge — while the footer waits with
-       <code>Running… · Esc Cancel</code>.</p>
-  </div>
-  <div class="grid">
-
-    <figure class="card">
-      <figcaption><b>Actions · Applications</b><span>480 × 172</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">safari<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row act sel">Open</div>
-              <div class="row act">Reveal in Finder</div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Run · Esc Back</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Actions · Files</b><span>480 × 348</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">/ q4-report<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row act sel">Open</div>
-              <div class="row act">Reveal in Finder</div>
-              <div class="row act">Open Containing Folder</div>
-              <div class="row act">Quick Look</div>
-              <div class="row act">Copy Path</div>
-              <div class="row act">Copy File</div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Run · Esc Back</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Actions · Clipboard</b><span>480 × 304</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">:<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row act sel">Copy</div>
-              <div class="row act">Paste</div>
-              <div class="row act">Pin</div>
-              <div class="row act">Delete</div>
-              <div class="row act">Clear History</div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Run · Esc Back</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Actions · Shell</b><span>480 × 216</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">> deploy<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row act sel">Execute and Show Output</div>
-              <div class="row act">Copy Command</div>
-              <div class="row act">Copy Last Output</div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Run · Esc Back</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Actions · Themes</b><span>480 × 128</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">themes<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row act sel">Apply theme</div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Run · Esc Back</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Actions · Themes, install running</b><span>480 × 216</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">themes<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row act">Apply theme</div>
-              <div class="row act sel"><span class="lbl">Install a theme from GitHub…</span><span class="spin"></span></div>
-              <div class="row act">Uninstall a theme…</div>
-            </div>
-          </div>
-          <div class="foot"><span>Running… · Esc Cancel</span><span class="count">2/3</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Actions · Wallpapers</b><span>480 × 128</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">/walls<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row act sel">Set wallpaper</div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Run · Esc Back</span></div>
-        </div>
-      </div>
-    </figure>
-
-  </div>
-</section>
-
-
-<!-- ══════════════════════════════════════════════════════════════════════
-     5 · output
-     ══════════════════════════════════════════════════════════════════════ -->
-<section>
-  <div class="sec-head">
-    <h2>Output screen</h2>
-    <p>Shell execution replaces the list with a 24pt title row and a 240pt scrollable box on
-       <code>panel_fill</code>. The window pins to 364. stderr is appended to stdout; a non-zero
-       exit appends <code>Process exited with …</code>.</p>
-  </div>
-  <div class="grid">
-
-    <figure class="card">
-      <figcaption><b>Output · success</b><span>480 × 364</span></figcaption>
-      <div class="stage">
-        <div class="win h364">
-          <div class="bar"><div class="field">> git log --oneline -6<span class="caret"></span></div></div>
-          <div class="out-head">Command output</div>
-          <div class="out">4b2f1c9  design: add the gallery page
-9e01a74  ui: tint rows from the palette accent
-c37d2e5  service: publish wallpaper previews
-8a6f0b3  ui: keep prior rows while a query loads
-1d5c8e2  provider: bound the file candidate pool
-7f4a901  macos: single-flight application icons</div>
-          <div class="foot"><span>⌘C Copy · Esc Back</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Output · failure</b><span>480 × 364</span></figcaption>
-      <div class="stage">
-        <div class="win h364">
-          <div class="bar"><div class="field">> cargo test -p launcher<span class="caret"></span></div></div>
-          <div class="out-head">Command output</div>
-          <div class="out">   Compiling launcher v0.4.2
-    Finished `test` profile [unoptimized] target(s)
-     Running tests/frontend.rs
-
-running 3 tests
-test search_lists_apps ... ok
-test preview_panel_opens ... FAILED
-test action_menu_runs ... ok
-
-failures:
-
----- preview_panel_opens ----
-thread 'preview_panel_opens' panicked at
-tests/frontend.rs:112:5:
-expected 280pt pane, got 0
-
-test result: FAILED. 2 passed; 1 failed
-
-Process exited with exit status: 101</div>
-          <div class="foot"><span>⌘C Copy · Esc Back</span></div>
-        </div>
-      </div>
-    </figure>
-
-  </div>
-</section>
-
-
-<!-- ══════════════════════════════════════════════════════════════════════
-     6 · confirmation
-     ══════════════════════════════════════════════════════════════════════ -->
-<section>
-  <div class="sec-head">
-    <h2>Confirmation prompt</h2>
-    <p>The backend owns consent. When an action carries a prompt the launcher stages it instead
-       of sending it: a tinted card under the search bar, mouse targets that route through the
-       same Return/Escape handlers, and a footer that switches to Confirm/Cancel. Row clicks go
-       inert until it resolves.</p>
-  </div>
-  <div class="grid">
-
-    <figure class="card">
-      <figcaption><b>Confirmation · uninstall theme</b><span>480 × 355</span></figcaption>
-      <div class="stage">
-        <div class="win">
-          <div class="bar"><div class="field">themes<span class="caret"></span></div></div>
-          <div class="confirm">
-            <div class="msg">Are you sure you want to uninstall this theme? Its pack and wallpapers are removed from disk and this cannot be undone.</div>
-            <div class="acts">
-              <span class="name">Uninstall theme…</span>
-              <span>↵ Uninstall</span>
-              <span>Esc Cancel</span>
-            </div>
-          </div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico glyph">◐</span>
-                <div class="meta"><div class="title">Catppuccin Mocha</div><div class="sub">catppuccin-mocha · dark · preview · 4 wallpapers</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">◐</span>
-                <div class="meta"><div class="title">Catppuccin Latte</div><div class="sub">catppuccin-latte · light · preview · 4 wallpapers</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">◐</span>
-                <div class="meta"><div class="title">Gruvbox Dark</div><div class="sub">gruvbox-dark · dark · preview · 1 wallpaper</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">◐</span>
-                <div class="meta"><div class="title">Nord</div><div class="sub">nord · dark · preview · no wallpaper</div></div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Uninstall · Esc Cancel</span></div>
-        </div>
-      </div>
-    </figure>
-
-  </div>
-</section>
-
-
-<!-- ══════════════════════════════════════════════════════════════════════
-     7 · filmstrip
-     ══════════════════════════════════════════════════════════════════════ -->
-<section>
-  <div class="sec-head">
-    <h2>Filmstrip</h2>
-    <p>The wide browse is a strip, not a list: five frames on a perspective row, the focused one
-       largest, centres at 0/255/421 from the middle. The band is inset 16 above and below, bleeds
-       past both side edges, and only the focused frame carries an accent border. Wallpapers run
-       984×334 with 320/190/142 frames of 226/160/120, dimmed toward the surface as they recede
-       (1.0 / 0.72 / 0.52). Themes run 760×284 with 248/146/110 frames of 176/124/92. A theme frame
-       is the card itself — the theme's surface, its six accents, its name — so at distance the
-       surface drops back to the panel and only the palette stays, and a light theme never
-       outshines the one in focus. The dot marks the theme the desktop is wearing.</p>
-  </div>
-  <div class="grid">
-
-    <figure class="card">
-      <figcaption><b>Wallpapers · filmstrip</b><span>984 × 334</span></figcaption>
-      <div class="stage">
-        <div class="win w984">
-          <div class="bar"><div class="field">/walls<span class="caret"></span></div></div>
-          <div class="strip">
-            <!-- slot −2 -->
-            <div class="frame" style="left:0;top:69px;width:142px;height:120px">
-              <div class="art" style="background:linear-gradient(175deg,#07101f 0%,#123047 52%,#2f6a63 78%,#9dbfae 100%)"></div>
-              <div class="dim" style="opacity:.48"></div>
-            </div>
-            <!-- slot −1 -->
-            <div class="frame" style="left:142px;top:49px;width:190px;height:160px">
-              <div class="art" style="background:linear-gradient(160deg,#2b1a3d 0%,#5c2b57 44%,#b05a6e 74%,#e8a87c 100%)"></div>
-              <div class="dim" style="opacity:.28"></div>
-            </div>
-            <!-- slot 0 · focused -->
-            <div class="frame on" style="left:332px;top:16px;width:320px;height:226px">
-              <div class="art" style="background:
-                radial-gradient(90% 60% at 22% 88%,rgba(255,183,124,.55) 0%,transparent 62%),
-                radial-gradient(70% 50% at 78% 12%,rgba(120,90,200,.42) 0%,transparent 66%),
-                linear-gradient(168deg,#100c1c 0%,#241a3a 46%,#4a2f4e 72%,#8d5a52 100%)"></div>
-            </div>
-            <!-- slot +1 -->
-            <div class="frame" style="left:652px;top:49px;width:190px;height:160px">
-              <div class="art" style="background:linear-gradient(150deg,#0d1b2a 0%,#1b3a4b 48%,#3f7c7a 76%,#a8d5ba 100%)"></div>
-              <div class="dim" style="opacity:.28"></div>
-            </div>
-            <!-- slot +2 -->
-            <div class="frame" style="left:842px;top:69px;width:142px;height:120px">
-              <div class="art" style="background:linear-gradient(185deg,#1a1208 0%,#3d2a12 50%,#7a5220 78%,#c9a227 100%)"></div>
-              <div class="dim" style="opacity:.48"></div>
-            </div>
-          </div>
-          <div class="foot"><span>←→ Browse · ↵ Set · Esc Close</span><span class="count">1/4</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Themes · filmstrip</b><span>760 × 284</span></figcaption>
-      <div class="stage">
-        <div class="win w760">
-          <div class="bar"><div class="field">/themes<span class="caret"></span></div></div>
-          <div class="strip" style="--strip-h:208px">
-            <!-- slot −2 · Catppuccin Latte -->
-            <div class="frame pal" style="--bg:#eff1f5;--fg:#4c4f69;--dot:6px;--dot-gap:4px;--dots-top:32px;left:0;top:58px;width:110px;height:92px">
-              <div class="dots"><i style="background:#d20f39"></i><i style="background:#40a02b"></i><i style="background:#df8e1d"></i><i style="background:#1e66f5"></i><i style="background:#ea76cb"></i><i style="background:#179299"></i></div>
-            </div>
-            <!-- slot −1 · Gruvbox Dark -->
-            <div class="frame pal" style="--bg:#282828;--fg:#ebdbb2;--dot:8px;--dot-gap:4px;--dots-top:48px;--nm:11px;--name-bottom:24px;--pad-x:12px;left:110px;top:42px;width:146px;height:124px">
-              <div class="dots"><i style="background:#cc241d"></i><i style="background:#98971a"></i><i style="background:#d79921"></i><i style="background:#458588"></i><i style="background:#b16286"></i><i style="background:#689d6a"></i></div>
-              <div class="nm">Gruvbox Dark</div>
-            </div>
-            <!-- slot 0 · Nord, focused, and the one the desktop is wearing -->
-            <div class="frame pal on" style="--bg:#2e3440;--fg:#d8dee9;--accent:#88c0d0;--dot:12px;--dot-gap:8px;--dots-top:72px;--name-bottom:32px;--pad-x:16px;left:256px;top:16px;width:248px;height:176px">
-              <div class="dots"><i style="background:#bf616a"></i><i style="background:#a3be8c"></i><i style="background:#ebcb8b"></i><i style="background:#81a1c1"></i><i style="background:#b48ead"></i><i style="background:#88c0d0"></i></div>
-              <div class="nm">Nord</div>
-              <div class="live"></div>
-            </div>
-            <!-- slot +1 · Rosé Pine Dawn -->
-            <div class="frame pal" style="--bg:#faf4ed;--fg:#575279;--dot:8px;--dot-gap:4px;--dots-top:48px;--nm:11px;--name-bottom:24px;--pad-x:12px;left:504px;top:42px;width:146px;height:124px">
-              <div class="dots"><i style="background:#b4637a"></i><i style="background:#286983"></i><i style="background:#ea9d34"></i><i style="background:#d7827e"></i><i style="background:#907aa9"></i><i style="background:#56949f"></i></div>
-              <div class="nm">Rosé Pine Dawn</div>
-            </div>
-            <!-- slot +2 · Tokyo Night -->
-            <div class="frame pal" style="--bg:#1a1b26;--fg:#c0caf5;--dot:6px;--dot-gap:4px;--dots-top:32px;left:650px;top:58px;width:110px;height:92px">
-              <div class="dots"><i style="background:#f7768e"></i><i style="background:#9ece6a"></i><i style="background:#e0af68"></i><i style="background:#7aa2f7"></i><i style="background:#bb9af7"></i><i style="background:#7dcfff"></i></div>
-            </div>
-          </div>
-          <div class="foot"><span>←→ Browse · ↵ Apply · Esc Close</span><span class="count">4/6</span></div>
-        </div>
-      </div>
-    </figure>
-
-  </div>
-</section>
-
-
-<!-- ══════════════════════════════════════════════════════════════════════
-     8 · palette variants
-     ══════════════════════════════════════════════════════════════════════ -->
-<section>
-  <div class="sec-head">
-    <h2>Palette variants</h2>
-    <p>The same markup with four token overrides. This is the whole theming contract: a service
-       palette maps to surface / label / muted / accent / outline_variant and nothing else
-       changes. Rows re-tint themselves because the selection and panel washes are
-       <code>color-mix()</code> of <code>--accent</code>.</p>
-  </div>
-  <div class="grid">
-
-    <figure class="card">
-      <figcaption><b>Theme · Catppuccin Mocha</b><span>480 × 172</span></figcaption>
-      <div class="stage">
-        <div class="win" data-theme="mocha">
-          <div class="bar"><div class="field">s<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico tile" style="--t:#0a84ff">S</span>
-                <div class="meta"><div class="title">Safari</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">↗</span>
-                <div class="meta"><div class="title">Search with Google</div><div class="sub">Web</div></div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/12</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Theme · Gruvbox Dark</b><span>480 × 172</span></figcaption>
-      <div class="stage">
-        <div class="win" data-theme="gruvbox">
-          <div class="bar"><div class="field">s<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico tile" style="--t:#0a84ff">S</span>
-                <div class="meta"><div class="title">Safari</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">↗</span>
-                <div class="meta"><div class="title">Search with Google</div><div class="sub">Web</div></div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/12</span></div>
-        </div>
-      </div>
-    </figure>
-
-    <figure class="card">
-      <figcaption><b>Theme · Rosé Pine Dawn (light)</b><span>480 × 172</span></figcaption>
-      <div class="stage">
-        <div class="win" data-theme="dawn">
-          <div class="bar"><div class="field">s<span class="caret"></span></div></div>
-          <div class="body">
-            <div class="rows">
-              <div class="row sel">
-                <span class="ico tile" style="--t:#0a84ff">S</span>
-                <div class="meta"><div class="title">Safari</div></div>
-              </div>
-              <div class="row">
-                <span class="ico glyph">↗</span>
-                <div class="meta"><div class="title">Search with Google</div><div class="sub">Web</div></div>
-              </div>
-            </div>
-          </div>
-          <div class="foot"><span>↵ Open · ⌘K Actions · Esc Close</span><span class="count">1/12</span></div>
-        </div>
-      </div>
-    </figure>
-
-  </div>
-</section>
-
-
-<footer class="colophon">
-  <p><b>34 states, zero JavaScript.</b> Tokens live in <code>:root</code>; the derived row tints
-  are declared on <code>.win</code> so a <code>[data-theme]</code> override re-tints the whole
-  card. Geometry tokens (<code>--row-h</code>, <code>--icon</code>, <code>--preview-w</code>,
-  <code>--win-r</code>) are the GPUI constants verbatim, so a change here has one obvious
-  destination in <code>launcher.rs</code>.</p>
-  <p>Not modelled: live filtering, keyboard navigation, the Pill/QML frontend, and the web
-  preview iframe (<code>WEB_PREVIEW_HEIGHT = 560</code>). Everything else the launcher can draw
-  is on this page.</p>
-</footer>
-
-</body>
-</html>
+.frame .wall { position: absolute; inset: 0; display: block; }
+.w0 { background: radial-gradient(70% 80% at 30% 25%, #f6d7a8, transparent 60%), linear-gradient(160deg,#23304a,#c98a5c); }
+.w1 { background: linear-gradient(160deg,#1f3a5f,#7fb2d9); }
+.w2 { background: radial-gradient(80% 70% at 25% 20%, #ffd7a8, transparent 60%), linear-gradient(160deg,#3a2a4a,#e08a5c); }
+.frame.pal { background: var(--card-bg); color: var(--card-fg); }
+.frame.pal.on { border-color: var(--accent); }
+.frame.pal .dots { position: absolute; top: 72px; left: 0; right: 0; display: flex; justify-content: center; gap: 8px; }
+.frame.pal .dots span { width: 12px; height: 12px; border-radius: 50%; display: block; }
+.frame.pal .nm { position: absolute; left: 16px; right: 16px; bottom: 32px; text-align: center; font-size: 13px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frame.pal .live { position: absolute; top: 10px; right: 10px; width: 5px; height: 5px; border-radius: 50%; background: var(--card-ac); }
+.strip.themes .frame.pal:not(.on) .dots { top: 48px; gap: 4px; }
+.strip.themes .frame.pal:not(.on) .dots span { width: 8px; height: 8px; }
+.strip.themes .frame.pal:not(.on) .nm { display: none; }
+</style></head><body>
+<header class="page-head"><div class="kicker">maccer design gallery · 750 / 1030 / 984 / 760</div>
+<h1>Raymarch popup, maccer data</h1>
+<p class="lede">The shell is fixed at <code>750 × 474</code>, top-anchored 137 pt below the screen top. Rows are <code>34</code> pt with one-line 16 pt titles and a shared start-aligned meta column. Preview adds <code>280</code> pt; actions float as a <code>320</code> pt overlay.</p></header>
+<section><div class="sec-head"><h2>Search and shell</h2><p>Fixed shell, dense rows, shared meta column, outlined keycaps.</p></div><div class="grid">
+<figure class="card"><figcaption><b>Search · default</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">app<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d2d2d;--art2:#6e6e6e"><i></i></span><span class="title">Terminal</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f24b6a;--art2:#ff8fa3"><i></i></span><span class="title">Music</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f5a623;--art2:#ffd36e"><i></i></span><span class="title">Photos</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#27c24c;--art2:#7bed7a"><i></i></span><span class="title">Messages</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#3c9d6b;--art2:#8ed1a8"><i></i></span><span class="title">Maps</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Search · empty (provider home)</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field"><span class="ph">search apps</span><span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▦</span><span class="title">Applications</span></div><div class="row"><span class="ico sym">=</span><span class="title">Calculator</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Files</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Clipboard</span></div><div class="row"><span class="ico sym">›</span><span class="title">Shell</span></div><div class="row"><span class="ico sym">↗</span><span class="title">Web Search</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Themes</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Wallpapers</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Notes</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Messages</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Calendar</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Search · searching</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">saf<span class="caret"></span></div></div><div class="body"><div class="list"><div class="empty">Searching…</div></div></div><div class="foot"><div class="left"><span class="status">Searching…</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Search · no results</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">zzzz<span class="caret"></span></div></div><div class="body"><div class="list"><div class="empty">No results</div></div></div><div class="foot"><div class="left"></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Search · inline error</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">app<span class="caret"></span></div></div><div class="body"><div class="list"><div class="err">Spotlight index could not be read.</div><div class="row sel"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d2d2d;--art2:#6e6e6e"><i></i></span><span class="title">Terminal</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f24b6a;--art2:#ff8fa3"><i></i></span><span class="title">Music</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f5a623;--art2:#ffd36e"><i></i></span><span class="title">Photos</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#27c24c;--art2:#7bed7a"><i></i></span><span class="title">Messages</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/10</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Search · action running</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">slack<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel running"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="run-slot"><span class="spin"></span></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d2d2d;--art2:#6e6e6e"><i></i></span><span class="title">Terminal</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f24b6a;--art2:#ff8fa3"><i></i></span><span class="title">Music</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f5a623;--art2:#ffd36e"><i></i></span><span class="title">Photos</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#27c24c;--art2:#7bed7a"><i></i></span><span class="title">Messages</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#3c9d6b;--art2:#8ed1a8"><i></i></span><span class="title">Maps</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+</div></section>
+<section><div class="sec-head"><h2>Providers</h2><p>One-line rows with descriptor meta derived from provider data.</p></div><div class="grid">
+<figure class="card"><figcaption><b>Applications</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">app<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d2d2d;--art2:#6e6e6e"><i></i></span><span class="title">Terminal</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f24b6a;--art2:#ff8fa3"><i></i></span><span class="title">Music</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f5a623;--art2:#ffd36e"><i></i></span><span class="title">Photos</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#27c24c;--art2:#7bed7a"><i></i></span><span class="title">Messages</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#3c9d6b;--art2:#8ed1a8"><i></i></span><span class="title">Maps</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Files</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">/<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">README.md</span><span class="meta-col" style="width:170px">~/Documents/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">design-system.yaml</span><span class="meta-col" style="width:170px">~/Documents/maccer/design</span></div><div class="row"><span class="ico sym">▸</span><span class="title">Projects/</span><span class="meta-col" style="width:170px">~/Documents</span></div><div class="row"><span class="ico sym">▤</span><span class="title">report-2026.pdf</span><span class="meta-col" style="width:170px">~/Downloads</span></div><div class="row"><span class="ico sym">▤</span><span class="title">notes.txt</span><span class="meta-col" style="width:170px">~/Desktop</span></div><div class="row"><span class="ico sym">▸</span><span class="title">Screenshots/</span><span class="meta-col" style="width:170px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">config.toml</span><span class="meta-col" style="width:170px">~/Library/Application Support/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">photo-2026-06-19.png</span><span class="meta-col" style="width:170px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">theme-catalog.json</span><span class="meta-col" style="width:170px">~/Documents/maccer/fixtures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">budget.xlsx</span><span class="meta-col" style="width:170px">~/Documents/Finance</span></div><div class="row"><span class="ico sym">▤</span><span class="title">meeting.md</span><span class="meta-col" style="width:170px">~/Notes</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Calculator</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">2+2<span class="caret"></span></div></div><div class="body"><div class="list"><div class="empty" style="display:none"></div><div class="row sel"><span class="ico sym">=</span><span class="title">4</span><span class="meta-col" style="width:190px">2+2</span></div><div class="row"><span class="ico sym">↻</span><span class="title">1,234.56</span><span class="meta-col" style="width:190px">1,000 usd in eur · ECB 2026-06-19</span></div><div class="row"><span class="ico sym">=</span><span class="title">7.5</span><span class="meta-col" style="width:190px">5 km + 2.5 km</span></div></div></div><div class="foot"><div class="left"><span class="count">1/3</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Clipboard</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">:<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">Preview body</span><span class="meta-col" style="width:86px">Pinned</span></div><div class="row"><span class="ico sym">▤</span><span class="title">PNG Image</span><span class="meta-col" style="width:86px">PNG Image</span></div><div class="row"><span class="ico sym">▤</span><span class="title">TIFF Image</span><span class="meta-col" style="width:86px">TIFF Image</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Pinned note</span><span class="meta-col" style="width:86px">Pinned</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Text snippet</span><span class="meta-col" style="width:86px">Text</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Copied URL</span><span class="meta-col" style="width:86px">Text</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Preview body</span><span class="meta-col" style="width:86px">Text</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Screenshot</span><span class="meta-col" style="width:86px">PNG Image</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Text block</span><span class="meta-col" style="width:86px">Text</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Image copy</span><span class="meta-col" style="width:86px">TIFF Image</span></div><div class="row"><span class="ico sym">▤</span><span class="title">One more</span><span class="meta-col" style="width:86px">Text</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Shell / Commands</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">><span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">›</span><span class="title">Run: printf 'hello world'</span><span class="meta-col" style="width:86px">Command</span></div><div class="row"><span class="ico sym">›</span><span class="title">List files</span><span class="meta-col" style="width:86px">Command</span></div><div class="row"><span class="ico sym">›</span><span class="title">Open project</span><span class="meta-col" style="width:86px">Command</span></div><div class="row"><span class="ico sym">↻</span><span class="title">Refresh Currency Rates</span><span class="meta-col" style="width:86px">Command</span></div><div class="row"><span class="ico sym">›</span><span class="title">git status</span><span class="meta-col" style="width:86px">Command</span></div></div></div><div class="foot"><div class="left"><span class="count">1/5</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Web search</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">café & tea<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">↗</span><span class="title">Search with Google</span><span class="meta-col" style="width:110px">Google</span></div><div class="row"><span class="ico sym">↗</span><span class="title">Search with DuckDuckGo</span><span class="meta-col" style="width:110px">DuckDuckGo</span></div></div></div><div class="foot"><div class="left"><span class="count">1/2</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Themes</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">cat<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">◧</span><span class="title">Catppuccin Mocha</span><span class="meta-col" style="width:180px">Theme</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Gruvbox Dark</span><span class="meta-col" style="width:180px">Theme</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Rosé Pine Dawn</span><span class="meta-col" style="width:180px">Theme</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Nord</span><span class="meta-col" style="width:180px">Theme</span></div><div class="row"><span class="ico sym">⤓</span><span class="title">Install a theme from GitHub…</span><span class="meta-col" style="width:180px">Paste a repository link</span></div><div class="row"><span class="ico sym">⌫</span><span class="title">Uninstall a theme…</span><span class="meta-col" style="width:180px">Choose an installed pack to remove</span></div></div></div><div class="foot"><div class="left"><span class="count">1/6</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+</div></section>
+<section><div class="sec-head"><h2>Preview</h2><p>The list stays 750 wide; the 280 pt pane is additive (D2).</p></div><div class="grid">
+<figure class="card"><figcaption><b>Preview · text</b><span>1030 × 474</span></figcaption><div class="stage"><div class="win w1030" style=""><div class="bar"><div class="field">readme<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">README.md</span><span class="meta-col" style="width:86px">~/Documents/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">design-system.yaml</span><span class="meta-col" style="width:86px">~/Documents/maccer/design</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Projects/</span><span class="meta-col" style="width:86px">~/Documents</span></div><div class="row"><span class="ico sym">▤</span><span class="title">report-2026.pdf</span><span class="meta-col" style="width:86px">~/Downloads</span></div><div class="row"><span class="ico sym">▤</span><span class="title">notes.txt</span><span class="meta-col" style="width:86px">~/Desktop</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Screenshots/</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">config.toml</span><span class="meta-col" style="width:86px">~/Library/Application Support/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">photo-2026-06-19.png</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">theme-catalog.json</span><span class="meta-col" style="width:86px">~/Documents/maccer/fixtures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">budget.xlsx</span><span class="meta-col" style="width:86px">~/Documents/Finance</span></div><div class="row"><span class="ico sym">▤</span><span class="title">meeting.md</span><span class="meta-col" style="width:86px">~/Notes</span></div></div><div class="preview"><div class="pblock bodytext">README.md<br><br>A keyboard-first macOS launcher with an independent background service and removable GPUI or Pill/QML frontends.</div><div class="pblock bodytext">Search stays instant while providers stream results.</div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Preview</span><span class="keys" data-keys="⇧⌘P"><span class="key">⇧</span><span class="key">⌘</span><span class="key">P</span></span></span><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Preview · text, 64 KiB cap</b><span>1030 × 474</span></figcaption><div class="stage"><div class="win w1030" style=""><div class="bar"><div class="field">report<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">README.md</span><span class="meta-col" style="width:86px">~/Documents/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">design-system.yaml</span><span class="meta-col" style="width:86px">~/Documents/maccer/design</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Projects/</span><span class="meta-col" style="width:86px">~/Documents</span></div><div class="row"><span class="ico sym">▤</span><span class="title">report-2026.pdf</span><span class="meta-col" style="width:86px">~/Downloads</span></div><div class="row"><span class="ico sym">▤</span><span class="title">notes.txt</span><span class="meta-col" style="width:86px">~/Desktop</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Screenshots/</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">config.toml</span><span class="meta-col" style="width:86px">~/Library/Application Support/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">photo-2026-06-19.png</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">theme-catalog.json</span><span class="meta-col" style="width:86px">~/Documents/maccer/fixtures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">budget.xlsx</span><span class="meta-col" style="width:86px">~/Documents/Finance</span></div><div class="row"><span class="ico sym">▤</span><span class="title">meeting.md</span><span class="meta-col" style="width:86px">~/Notes</span></div></div><div class="preview"><div class="pblock bodytext">line 01: bounded preview text for a very long file<br>line 02: bounded preview text for a very long file<br>line 03: bounded preview text for a very long file<br>line 04: bounded preview text for a very long file<br>line 05: bounded preview text for a very long file<br>line 06: bounded preview text for a very long file<br>line 07: bounded preview text for a very long file<br>line 08: bounded preview text for a very long file<br>line 09: bounded preview text for a very long file<br>line 10: bounded preview text for a very long file<br>line 11: bounded preview text for a very long file<br>line 12: bounded preview text for a very long file</div><div class="padnote">First 64 KiB shown. Use Quick Look for the full file.</div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Preview</span><span class="keys" data-keys="⇧⌘P"><span class="key">⇧</span><span class="key">⌘</span><span class="key">P</span></span></span><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Preview · image</b><span>1030 × 474</span></figcaption><div class="stage"><div class="win w1030" style=""><div class="bar"><div class="field">png<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">README.md</span><span class="meta-col" style="width:86px">~/Documents/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">design-system.yaml</span><span class="meta-col" style="width:86px">~/Documents/maccer/design</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Projects/</span><span class="meta-col" style="width:86px">~/Documents</span></div><div class="row"><span class="ico sym">▤</span><span class="title">report-2026.pdf</span><span class="meta-col" style="width:86px">~/Downloads</span></div><div class="row"><span class="ico sym">▤</span><span class="title">notes.txt</span><span class="meta-col" style="width:86px">~/Desktop</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Screenshots/</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">config.toml</span><span class="meta-col" style="width:86px">~/Library/Application Support/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">photo-2026-06-19.png</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">theme-catalog.json</span><span class="meta-col" style="width:86px">~/Documents/maccer/fixtures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">budget.xlsx</span><span class="meta-col" style="width:86px">~/Documents/Finance</span></div><div class="row"><span class="ico sym">▤</span><span class="title">meeting.md</span><span class="meta-col" style="width:86px">~/Notes</span></div></div><div class="preview"><div class="figure"><div class="art"></div></div><div class="caption">photo-2026-06-19.png</div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Preview</span><span class="keys" data-keys="⇧⌘P"><span class="key">⇧</span><span class="key">⌘</span><span class="key">P</span></span></span><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Preview · PDF (Quick Look thumbnail)</b><span>1030 × 474</span></figcaption><div class="stage"><div class="win w1030" style=""><div class="bar"><div class="field">pdf<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">README.md</span><span class="meta-col" style="width:86px">~/Documents/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">design-system.yaml</span><span class="meta-col" style="width:86px">~/Documents/maccer/design</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Projects/</span><span class="meta-col" style="width:86px">~/Documents</span></div><div class="row"><span class="ico sym">▤</span><span class="title">report-2026.pdf</span><span class="meta-col" style="width:86px">~/Downloads</span></div><div class="row"><span class="ico sym">▤</span><span class="title">notes.txt</span><span class="meta-col" style="width:86px">~/Desktop</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Screenshots/</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">config.toml</span><span class="meta-col" style="width:86px">~/Library/Application Support/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">photo-2026-06-19.png</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">theme-catalog.json</span><span class="meta-col" style="width:86px">~/Documents/maccer/fixtures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">budget.xlsx</span><span class="meta-col" style="width:86px">~/Documents/Finance</span></div><div class="row"><span class="ico sym">▤</span><span class="title">meeting.md</span><span class="meta-col" style="width:86px">~/Notes</span></div></div><div class="preview"><div class="figure"><div class="page"><i class="t"></i><i></i><i></i><i></i><i></i><i></i></div></div><div class="caption">report-2026.pdf</div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Preview</span><span class="keys" data-keys="⇧⌘P"><span class="key">⇧</span><span class="key">⌘</span><span class="key">P</span></span></span><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Preview · loading</b><span>1030 × 474</span></figcaption><div class="stage"><div class="win w1030" style=""><div class="bar"><div class="field">slow<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">README.md</span><span class="meta-col" style="width:86px">~/Documents/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">design-system.yaml</span><span class="meta-col" style="width:86px">~/Documents/maccer/design</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Projects/</span><span class="meta-col" style="width:86px">~/Documents</span></div><div class="row"><span class="ico sym">▤</span><span class="title">report-2026.pdf</span><span class="meta-col" style="width:86px">~/Downloads</span></div><div class="row"><span class="ico sym">▤</span><span class="title">notes.txt</span><span class="meta-col" style="width:86px">~/Desktop</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Screenshots/</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">config.toml</span><span class="meta-col" style="width:86px">~/Library/Application Support/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">photo-2026-06-19.png</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">theme-catalog.json</span><span class="meta-col" style="width:86px">~/Documents/maccer/fixtures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">budget.xlsx</span><span class="meta-col" style="width:86px">~/Documents/Finance</span></div><div class="row"><span class="ico sym">▤</span><span class="title">meeting.md</span><span class="meta-col" style="width:86px">~/Notes</span></div></div><div class="preview"><div class="loading">Loading preview…</div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Preview</span><span class="keys" data-keys="⇧⌘P"><span class="key">⇧</span><span class="key">⌘</span><span class="key">P</span></span></span><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Preview · unavailable</b><span>1030 × 474</span></figcaption><div class="stage"><div class="win w1030" style=""><div class="bar"><div class="field">bin<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">README.md</span><span class="meta-col" style="width:86px">~/Documents/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">design-system.yaml</span><span class="meta-col" style="width:86px">~/Documents/maccer/design</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Projects/</span><span class="meta-col" style="width:86px">~/Documents</span></div><div class="row"><span class="ico sym">▤</span><span class="title">report-2026.pdf</span><span class="meta-col" style="width:86px">~/Downloads</span></div><div class="row"><span class="ico sym">▤</span><span class="title">notes.txt</span><span class="meta-col" style="width:86px">~/Desktop</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Screenshots/</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">config.toml</span><span class="meta-col" style="width:86px">~/Library/Application Support/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">photo-2026-06-19.png</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">theme-catalog.json</span><span class="meta-col" style="width:86px">~/Documents/maccer/fixtures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">budget.xlsx</span><span class="meta-col" style="width:86px">~/Documents/Finance</span></div><div class="row"><span class="ico sym">▤</span><span class="title">meeting.md</span><span class="meta-col" style="width:86px">~/Notes</span></div></div><div class="preview"><div class="unavailable">Preview unavailable</div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Preview</span><span class="keys" data-keys="⇧⌘P"><span class="key">⇧</span><span class="key">⌘</span><span class="key">P</span></span></span><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Preview · metadata stripes</b><span>1030 × 474</span></figcaption><div class="stage"><div class="win w1030" style=""><div class="bar"><div class="field">png<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">README.md</span><span class="meta-col" style="width:86px">~/Documents/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">design-system.yaml</span><span class="meta-col" style="width:86px">~/Documents/maccer/design</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Projects/</span><span class="meta-col" style="width:86px">~/Documents</span></div><div class="row"><span class="ico sym">▤</span><span class="title">report-2026.pdf</span><span class="meta-col" style="width:86px">~/Downloads</span></div><div class="row"><span class="ico sym">▤</span><span class="title">notes.txt</span><span class="meta-col" style="width:86px">~/Desktop</span></div><div class="row"><span class="ico sym">▤</span><span class="title">Screenshots/</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">config.toml</span><span class="meta-col" style="width:86px">~/Library/Application Support/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">photo-2026-06-19.png</span><span class="meta-col" style="width:86px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">theme-catalog.json</span><span class="meta-col" style="width:86px">~/Documents/maccer/fixtures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">budget.xlsx</span><span class="meta-col" style="width:86px">~/Documents/Finance</span></div><div class="row"><span class="ico sym">▤</span><span class="title">meeting.md</span><span class="meta-col" style="width:86px">~/Notes</span></div></div><div class="preview"><div class="pblock bodytext">screenshot.png</div><div class="mdr odd"><span class="lbl">Kind</span><span class="val">PNG Image</span></div><div class="mdr"><span class="lbl">Pixel Size</span><span class="val">2560 × 1600</span></div><div class="mdr odd"><span class="lbl">Modified</span><span class="val">2026-06-19 14:32</span></div><div class="mdr"><span class="lbl">Path</span><span class="val">/Users/srirajkavin/Pictures/screenshot.png</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Preview</span><span class="keys" data-keys="⇧⌘P"><span class="key">⇧</span><span class="key">⌘</span><span class="key">P</span></span></span><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+</div></section>
+<section><div class="sec-head"><h2>Actions overlay</h2><p>A 320 pt floating menu over the unchanged result list.</p></div><div class="grid">
+<figure class="card"><figcaption><b>Actions · Applications</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">slack<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d2d2d;--art2:#6e6e6e"><i></i></span><span class="title">Terminal</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f24b6a;--art2:#ff8fa3"><i></i></span><span class="title">Music</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f5a623;--art2:#ffd36e"><i></i></span><span class="title">Photos</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#27c24c;--art2:#7bed7a"><i></i></span><span class="title">Messages</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#3c9d6b;--art2:#8ed1a8"><i></i></span><span class="title">Maps</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div><div class="menu"><div class="arow sel"><span class="lbl">Open</span><span class="keys" data-keys="↵"><span class="key">↵</span></span></div><div class="arow"><span class="lbl">Reveal in Finder</span><span class="keys" data-keys="⌘R"><span class="key">⌘</span><span class="key">R</span></span></div><div class="arow"><span class="lbl">Copy Name</span><span class="keys" data-keys="⌘C"><span class="key">⌘</span><span class="key">C</span></span></div><div class="arow"><span class="lbl">Pin</span><span class="keys" data-keys="⌘P"><span class="key">⌘</span><span class="key">P</span></span></div><div class="search-band"><span class="ph">Search actions</span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Actions · Files</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">/<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">▤</span><span class="title">README.md</span><span class="meta-col" style="width:170px">~/Documents/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">design-system.yaml</span><span class="meta-col" style="width:170px">~/Documents/maccer/design</span></div><div class="row"><span class="ico sym">▸</span><span class="title">Projects/</span><span class="meta-col" style="width:170px">~/Documents</span></div><div class="row"><span class="ico sym">▤</span><span class="title">report-2026.pdf</span><span class="meta-col" style="width:170px">~/Downloads</span></div><div class="row"><span class="ico sym">▤</span><span class="title">notes.txt</span><span class="meta-col" style="width:170px">~/Desktop</span></div><div class="row"><span class="ico sym">▸</span><span class="title">Screenshots/</span><span class="meta-col" style="width:170px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">config.toml</span><span class="meta-col" style="width:170px">~/Library/Application Support/maccer</span></div><div class="row"><span class="ico sym">▤</span><span class="title">photo-2026-06-19.png</span><span class="meta-col" style="width:170px">~/Pictures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">theme-catalog.json</span><span class="meta-col" style="width:170px">~/Documents/maccer/fixtures</span></div><div class="row"><span class="ico sym">▤</span><span class="title">budget.xlsx</span><span class="meta-col" style="width:170px">~/Documents/Finance</span></div><div class="row"><span class="ico sym">▤</span><span class="title">meeting.md</span><span class="meta-col" style="width:170px">~/Notes</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div><div class="menu"><div class="arow"><span class="lbl">Open</span><span class="keys" data-keys="↵"><span class="key">↵</span></span></div><div class="arow sel"><span class="lbl">Open Containing Folder</span><span class="keys" data-keys="⌘O"><span class="key">⌘</span><span class="key">O</span></span></div><div class="arow"><span class="lbl">Reveal in Finder</span><span class="keys" data-keys="⌘R"><span class="key">⌘</span><span class="key">R</span></span></div><div class="arow"><span class="lbl">Quick Look</span><span class="keys" data-keys="Space"><span class="key">Space</span></span></div><div class="arow"><span class="lbl">Copy Path</span><span class="keys" data-keys="⌥⌘C"><span class="key">⌥</span><span class="key">⌘</span><span class="key">C</span></span></div><div class="arow"><span class="lbl">Copy File</span><span class="keys" data-keys="⌘C"><span class="key">⌘</span><span class="key">C</span></span></div><div class="arow"><span class="lbl">Refresh File Index</span><span class="keys" data-keys="⌘I"><span class="key">⌘</span><span class="key">I</span></span></div><div class="search-band"><span class="ph">Search actions</span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Actions · Themes, install running</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">cat<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">◧</span><span class="title">Catppuccin Mocha</span><span class="meta-col" style="width:180px">Theme</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Gruvbox Dark</span><span class="meta-col" style="width:180px">Theme</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Rosé Pine Dawn</span><span class="meta-col" style="width:180px">Theme</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Nord</span><span class="meta-col" style="width:180px">Theme</span></div><div class="row"><span class="ico sym">⤓</span><span class="title">Install a theme from GitHub…</span><span class="meta-col" style="width:180px">Paste a repository link</span></div><div class="row"><span class="ico sym">⌫</span><span class="title">Uninstall a theme…</span><span class="meta-col" style="width:180px">Choose an installed pack to remove</span></div></div></div><div class="foot"><div class="left"><span class="count">1/6</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div><div class="menu"><div class="arow sel"><span class="lbl">Apply theme</span><span class="spin"></span><span class="keys" data-keys="↵"><span class="key">↵</span></span></div><div class="arow"><span class="lbl">Install a theme from GitHub…</span><span class="keys" data-keys="⌘I"><span class="key">⌘</span><span class="key">I</span></span></div><div class="arow"><span class="lbl">Uninstall a theme…</span><span class="keys" data-keys="⌘U"><span class="key">⌘</span><span class="key">U</span></span></div><div class="arow"><span class="lbl">Preview</span><span class="keys" data-keys="⇧⌘P"><span class="key">⇧</span><span class="key">⌘</span><span class="key">P</span></span></div><div class="search-band"><span class="ph">Search actions</span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Actions · Wallpapers</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">/walls<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico sym">◧</span><span class="title">wave.png</span><span class="meta-col" style="width:150px">Catppuccin Mocha</span></div><div class="row"><span class="ico sym">◧</span><span class="title">dune.png</span><span class="meta-col" style="width:150px">Rosé Pine Dawn</span></div><div class="row"><span class="ico sym">◧</span><span class="title">ridge.png</span><span class="meta-col" style="width:150px">Gruvbox Dark</span></div><div class="row"><span class="ico sym">◧</span><span class="title">shore.png</span><span class="meta-col" style="width:150px">Nord</span></div></div></div><div class="foot"><div class="left"><span class="count">1/4</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div><div class="menu"><div class="arow sel"><span class="lbl">Set wallpaper</span><span class="keys" data-keys="↵"><span class="key">↵</span></span></div><div class="arow"><span class="lbl">Reveal in Finder</span><span class="keys" data-keys="⌘R"><span class="key">⌘</span><span class="key">R</span></span></div><div class="arow"><span class="lbl">Preview</span><span class="keys" data-keys="⇧⌘P"><span class="key">⇧</span><span class="key">⌘</span><span class="key">P</span></span></div><div class="search-band"><span class="ph">Search actions</span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Actions · No actions</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">zzzz<span class="caret"></span></div></div><div class="body"><div class="list"><div class="empty">No results</div></div></div><div class="foot"><div class="left"></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div><div class="menu"><div class="arow muted">No actions</div><div class="search-band"><span class="ph">Search actions</span></div></div></div></div></figure>
+</div></section>
+<section><div class="sec-head"><h2>Output</h2><p>Same shell, header and footer; no count, copy on the right.</p></div><div class="grid">
+<figure class="card"><figcaption><b>Output · success</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">> printf 'hello world'<span class="caret"></span></div></div><div class="body"><div class="out-head">Test output</div><div class="out-body">$ printf 'hello world'<br>hello world<br><br>exit 0</div></div><div class="foot"><div class="left"><span class="hint"><span class="lbl">Back</span><span class="keys" data-keys="Esc"><span class="key esc">Esc</span></span></span></div><div class="right"><span class="hint"><span class="lbl">Copy</span><span class="keys" data-keys="⌘C"><span class="key">⌘</span><span class="key">C</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Output · failure</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">> printf 'hello world'<span class="caret"></span></div></div><div class="body"><div class="out-head">Test output</div><div class="out-body">$ false<br>exit 1<br>command exited with status 1</div></div><div class="foot"><div class="left"><span class="hint"><span class="lbl">Back</span><span class="keys" data-keys="Esc"><span class="key esc">Esc</span></span></span></div><div class="right"><span class="hint"><span class="lbl">Copy</span><span class="keys" data-keys="⌘C"><span class="key">⌘</span><span class="key">C</span></span></span></div></div></div></div></figure>
+</div></section>
+<section><div class="sec-head"><h2>Confirmation and provider input</h2><p>Inline blocks above the list inside the fixed 474 shell.</p></div><div class="grid">
+<figure class="card"><figcaption><b>Confirmation · uninstall theme</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">themes<span class="caret"></span></div></div><div class="body"><div class="list"><div class="confirm"><div class="msg">Uninstall Catppuccin Mocha? Any wallpapers shipped with the pack will be removed too.</div><div class="acts"><span class="name">Uninstall theme</span><span class="hint on-sel"><span class="lbl">Apply</span><span class="keys" data-keys="↵"><span class="key">↵</span></span></span><span class="hint on-sel"><span class="lbl">Cancel</span><span class="keys" data-keys="Esc"><span class="key esc">Esc</span></span></span></div></div><div class="row sel"><span class="ico sym">◧</span><span class="title">Catppuccin Mocha</span><span class="meta-col" style="width:150px">Theme</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Gruvbox Dark</span><span class="meta-col" style="width:150px">Theme</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Rosé Pine Dawn</span><span class="meta-col" style="width:150px">Theme</span></div><div class="row"><span class="ico sym">◧</span><span class="title">Nord</span><span class="meta-col" style="width:150px">Theme</span></div><div class="row"><span class="ico sym">⤓</span><span class="title">Install a theme from GitHub…</span><span class="meta-col" style="width:150px">Paste a repository link</span></div><div class="row"><span class="ico sym">⌫</span><span class="title">Uninstall a theme…</span><span class="meta-col" style="width:150px">Choose an installed pack to remove</span></div></div></div><div class="foot"><div class="left"><span class="count">1/6</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Provider input · text</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">an<span class="caret"></span></div></div><div class="body"><div class="list"><div class="inputbox"><div class="ititle">Install an option</div><div class="ilabel">Repository URL</div><div class="ifield"><span class="ph">https://github.com/&lt;owner&gt;/&lt;repo&gt;</span></div><div class="iacts"><span class="hint"><span class="lbl">Install</span><span class="keys" data-keys="↵"><span class="key">↵</span></span></span><span class="hint"><span class="lbl">Cancel</span><span class="keys" data-keys="Esc"><span class="key esc">Esc</span></span></span></div></div><div class="row sel"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/6</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Provider input · choices</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style=""><div class="bar"><div class="field">an<span class="caret"></span></div></div><div class="body"><div class="list"><div class="inputbox"><div class="ititle">Remove an option</div><div class="ilabel">Choose what to remove</div><div class="ioption sel">AURA</div><div class="ioption">JADE</div><div class="iacts"><span class="hint"><span class="lbl">Continue</span><span class="keys" data-keys="↵"><span class="key">↵</span></span></span><span class="hint"><span class="lbl">Cancel</span><span class="keys" data-keys="Esc"><span class="key esc">Esc</span></span></span></div></div><div class="row sel"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/6</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+</div></section>
+<section><div class="sec-head"><h2>Filmstrip</h2><p>Wallpapers 984 × 348 and themes 760 × 298; 50/40 chrome and 16 pt air.</p></div><div class="grid">
+<figure class="card"><figcaption><b>Wallpapers · filmstrip</b><span>984 × 348</span></figcaption><div class="stage"><div class="win w984 stripwin" style=""><div class="bar"><div class="field"><span class="ph">search walls</span><span class="caret"></span></div></div><div class="body stripbody"><div class="strip walls"><div class="frame" style="width:142px;height:120px"><span class="wall w0"></span></div><div class="frame" style="width:190px;height:160px"><span class="wall w1"></span></div><div class="frame on" style="width:320px;height:226px"><span class="wall w2"></span></div><div class="frame" style="width:190px;height:160px"><span class="wall w3"></span></div><div class="frame" style="width:142px;height:120px"><span class="wall w4"></span></div></div></div><div class="foot"><div class="left"><span class="count">1/4</span></div><div class="right"><span class="hint"><span class="lbl">Browse</span><span class="keys" data-keys="←→"><span class="key">←</span><span class="key">→</span></span></span><span class="hint"><span class="lbl">Set</span><span class="keys" data-keys="↵"><span class="key">↵</span></span></span><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Themes · filmstrip</b><span>760 × 298</span></figcaption><div class="stage"><div class="win w760 stripwin" style=""><div class="bar"><div class="field"><span class="ph">search themes</span><span class="caret"></span></div></div><div class="body stripbody"><div class="strip themes"><div class="frame pal" style="width:110px;height:92px;--card-bg:#1e1e2e;--card-fg:#cdd6f4;--card-ac:89b4fa"><span class="dots"><span style="background:#f5e0dc"></span><span style="background:#f2cdcd"></span><span style="background:#f5c2e7"></span><span style="background:#cba6f7"></span><span style="background:#89b4fa"></span></span></div><div class="frame pal" style="width:146px;height:124px;--card-bg:#282a36;--card-fg:#f8f8f2;--card-ac:bd93f9"><span class="dots"><span style="background:#ff79c6"></span><span style="background:#bd93f9"></span><span style="background:#8be9fd"></span><span style="background:#50fa7b"></span><span style="background:#f1fa8c"></span></span><span class="nm">ThemeCard</span></div><div class="frame pal on" style="width:248px;height:176px;--card-bg:#faf4ed;--card-fg:#575279;--card-ac:286983"><span class="live"></span><span class="dots"><span style="background:#f2e9e1"></span><span style="background:#d7827e"></span><span style="background:#b4637a"></span><span style="background:#56949f"></span><span style="background:#907aa9"></span></span><span class="nm">Rosé Pine Dawn</span></div><div class="frame pal" style="width:146px;height:124px;--card-bg:#282a36;--card-fg:#f8f8f2;--card-ac:bd93f9"><span class="dots"><span style="background:#ff79c6"></span><span style="background:#bd93f9"></span><span style="background:#8be9fd"></span><span style="background:#50fa7b"></span><span style="background:#f1fa8c"></span></span><span class="nm">ThemeCard</span></div><div class="frame pal" style="width:110px;height:92px;--card-bg:#1e1e2e;--card-fg:#cdd6f4;--card-ac:89b4fa"><span class="dots"><span style="background:#f5e0dc"></span><span style="background:#f2cdcd"></span><span style="background:#f5c2e7"></span><span style="background:#cba6f7"></span><span style="background:#89b4fa"></span></span></div></div></div><div class="foot"><div class="left"><span class="count">1/4</span></div><div class="right"><span class="hint"><span class="lbl">Browse</span><span class="keys" data-keys="←→"><span class="key">←</span><span class="key">→</span></span></span><span class="hint"><span class="lbl">Apply</span><span class="keys" data-keys="↵"><span class="key">↵</span></span></span><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+</div></section>
+<section><div class="sec-head"><h2>Theme variants</h2><p>Palette overrides keep selected meta, keycaps and dividers legible.</p></div><div class="grid">
+<figure class="card"><figcaption><b>Theme · Catppuccin Mocha</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style="--background:#1e1e2e;--foreground:#cdd6f4;--muted:#a6adc8;--accent:#89b4fa;--divider:#45475a;--selection:#585b70;--on-selection:#ffffff;--symbol:#89b4fa;--error:#f38ba8"><div class="bar"><div class="field">app<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d2d2d;--art2:#6e6e6e"><i></i></span><span class="title">Terminal</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f24b6a;--art2:#ff8fa3"><i></i></span><span class="title">Music</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f5a623;--art2:#ffd36e"><i></i></span><span class="title">Photos</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#27c24c;--art2:#7bed7a"><i></i></span><span class="title">Messages</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#3c9d6b;--art2:#8ed1a8"><i></i></span><span class="title">Maps</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Theme · Gruvbox Dark</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style="--background:#282828;--foreground:#ebdbb2;--muted:#a89984;--accent:#fabd2f;--divider:#504945;--selection:#504945;--on-selection:#fbf1c7;--symbol:#fabd2f;--error:#fb4934"><div class="bar"><div class="field">app<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d2d2d;--art2:#6e6e6e"><i></i></span><span class="title">Terminal</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f24b6a;--art2:#ff8fa3"><i></i></span><span class="title">Music</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f5a623;--art2:#ffd36e"><i></i></span><span class="title">Photos</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#27c24c;--art2:#7bed7a"><i></i></span><span class="title">Messages</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#3c9d6b;--art2:#8ed1a8"><i></i></span><span class="title">Maps</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+<figure class="card"><figcaption><b>Theme · Rosé Pine Dawn (light)</b><span>750 × 474</span></figcaption><div class="stage"><div class="win" style="--background:#faf4ed;--foreground:#575279;--muted:#6e6a86;--accent:#286983;--divider:#dfdad9;--selection:#6f6887;--on-selection:#ffffff;--symbol:#286983;--error:#b4637a"><div class="bar"><div class="field">app<span class="caret"></span></div></div><div class="body"><div class="list"><div class="row sel"><span class="ico app" style="--art1:#4a154b;--art2:#e01563"><i></i></span><span class="title">Slack</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d7ff9;--art2:#5ec8ff"><i></i></span><span class="title">Safari</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#1b6fe0;--art2:#5ac8fa"><i></i></span><span class="title">Xcode</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d8fff;--art2:#9ad8ff"><i></i></span><span class="title">Finder</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#ffd24a;--art2:#fff2a8"><i></i></span><span class="title">Notes</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#d63b3b;--art2:#ff8a7a"><i></i></span><span class="title">Calendar</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#2d2d2d;--art2:#6e6e6e"><i></i></span><span class="title">Terminal</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f24b6a;--art2:#ff8fa3"><i></i></span><span class="title">Music</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#f5a623;--art2:#ffd36e"><i></i></span><span class="title">Photos</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#27c24c;--art2:#7bed7a"><i></i></span><span class="title">Messages</span><span class="meta-col" style="width:86px">Application</span></div><div class="row"><span class="ico app" style="--art1:#3c9d6b;--art2:#8ed1a8"><i></i></span><span class="title">Maps</span><span class="meta-col" style="width:86px">Application</span></div></div></div><div class="foot"><div class="left"><span class="count">1/11</span></div><div class="right"><span class="hint"><span class="lbl">Actions</span><span class="keys" data-keys="⌘K"><span class="key">⌘</span><span class="key">K</span></span></span></div></div></div></div></figure>
+</div></section>
+</body></html>
