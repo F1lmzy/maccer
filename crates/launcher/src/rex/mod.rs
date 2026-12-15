@@ -5,8 +5,10 @@
 //! UI policy so fixtures can exercise every rule without a running Rex server.
 
 pub mod argv;
+pub mod cli;
 pub mod claude;
 pub mod model;
+pub mod output;
 pub mod parse;
 pub mod runs;
 pub mod title;
