@@ -95,4 +95,76 @@ pub(crate) fn rank(
         }
         scan += 1;
     }
+    // Providers may publish a lead/trail placement for rows that belong at
+    // the very top or after every ordinary trail (e.g. Rex agent rows when
+    // `search.agents_last` is true). A stable sort by placement preserves the
+    // already-ranked order inside each group.
+    if items.iter().any(|item| {
+        matches!(
+            item.payload
+                .get("placement")
+                .and_then(serde_json::Value::as_str),
+            Some("lead" | "trail")
+        )
+    }) {
+        items.sort_by_key(|item| {
+            match item
+                .payload
+                .get("placement")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some("lead") => 0,
+                Some("trail") => 2,
+                _ => 1,
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Item, ItemId, ProviderId};
+    use std::collections::{HashMap, HashSet};
+
+    fn item(id: &str, placement: Option<&str>) -> Item {
+        Item {
+            id: ItemId(id.into()),
+            provider: ProviderId("p".into()),
+            title: id.into(),
+            subtitle: None,
+            keywords: vec![],
+            icon: None,
+            score: 0.0,
+            payload: placement
+                .map(|placement| serde_json::json!({"placement": placement}))
+                .unwrap_or(serde_json::json!({})),
+        }
+    }
+
+    #[test]
+    fn placement_moves_lead_to_top_and_trail_to_the_end_stably() {
+        let mut items = vec![
+            item("one", None),
+            item("trail-1", Some("trail")),
+            item("lead-1", Some("lead")),
+            item("two", None),
+            item("lead-2", Some("lead")),
+            item("trail-2", Some("trail")),
+        ];
+        rank(
+            &mut items,
+            "",
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+        );
+        let ids: Vec<_> = items.iter().map(|item| item.id.0.as_str()).collect();
+        // Titles all have the same score, so the initial order is alphabetical
+        // after the score/title sort; placement then stably partitions it.
+        assert_eq!(
+            ids,
+            vec!["lead-1", "lead-2", "one", "two", "trail-1", "trail-2"]
+        );
+    }
 }
