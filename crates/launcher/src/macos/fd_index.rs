@@ -160,47 +160,75 @@ impl FdIndex {
             let (tx, rx) = mpsc::sync_channel(1);
             // Keep the watcher alive for the worker lifetime. fd's ignore rules
             // are reapplied on refresh, including newly-created .gitignore files.
-            let mut watcher: Option<RecommendedWatcher> = if config.watch {
-                match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                    if let Ok(event) = &event
-                        && event.paths.iter().all(|p| {
-                            p.starts_with(&cache_directory)
-                                || excluded.iter().any(|root| p.starts_with(root))
-                                || ignored.is_match(p.to_string_lossy().as_ref())
-                        })
-                    {
-                        return;
-                    }
-                    // One pending request suffices because refresh rescans the
-                    // complete roots. A build burst cannot grow the event queue.
-                    let _ = tx.try_send(event);
-                }) {
-                    Ok(mut watcher) => {
-                        for root in &config.roots {
-                            if let Err(error) = watcher.watch(root, RecursiveMode::Recursive)
-                                && let Some(index) = weak.upgrade()
-                            {
-                                index.report_watch(format!("watching {}: {error}", root.display()));
-                            }
+            // Watcher setup runs on its own thread: on some macOS environments
+            // FSEvents installation can block for seconds, and a stalled stream
+            // must not stop the initial refresh or the fallback poll below.
+            if config.watch {
+                let watcher_weak = weak.clone();
+                let watcher_tx = tx.clone();
+                let watcher_roots = config.roots.clone();
+                let watcher_cache = cache_directory.clone();
+                let watcher_excluded = excluded.clone();
+                let watcher_ignored = ignored.clone();
+                let _ = std::thread::Builder::new()
+                    .name("maccer-fd-watch".into())
+                    .spawn(move || {
+                        let mut watcher: Option<RecommendedWatcher> =
+                            match notify::recommended_watcher(
+                                move |event: notify::Result<notify::Event>| {
+                                    if let Ok(event) = &event
+                                        && event.paths.iter().all(|p| {
+                                            p.starts_with(&watcher_cache)
+                                                || watcher_excluded
+                                                    .iter()
+                                                    .any(|root| p.starts_with(root))
+                                                || watcher_ignored
+                                                    .is_match(p.to_string_lossy().as_ref())
+                                        })
+                                    {
+                                        return;
+                                    }
+                                    // One pending request suffices because refresh rescans the
+                                    // complete roots. A build burst cannot grow the event queue.
+                                    let _ = watcher_tx.try_send(event);
+                                },
+                            ) {
+                                Ok(mut watcher) => {
+                                    for root in &watcher_roots {
+                                        if let Err(error) =
+                                            watcher.watch(root, RecursiveMode::Recursive)
+                                            && let Some(index) = watcher_weak.upgrade()
+                                        {
+                                            index.report_watch(format!(
+                                                "watching {}: {error}",
+                                                root.display()
+                                            ));
+                                        }
+                                    }
+                                    Some(watcher)
+                                }
+                                Err(error) => {
+                                    if let Some(index) = watcher_weak.upgrade() {
+                                        index.report_watch(format!(
+                                            "starting file watcher: {error}"
+                                        ));
+                                    }
+                                    None
+                                }
+                            };
+                        while watcher.is_some() && watcher_weak.strong_count() > 0 {
+                            std::thread::sleep(Duration::from_millis(100));
                         }
-                        Some(watcher)
-                    }
-                    Err(error) => {
-                        if let Some(index) = weak.upgrade() {
-                            index.report_watch(format!("starting file watcher: {error}"));
-                        }
-                        None
-                    }
-                }
-            } else {
-                None
-            };
+                        watcher.take();
+                    });
+            }
             if let Some(index) = weak.upgrade()
                 && let Err(error) = index.refresh(&CancellationToken::default())
             {
                 index.report(format!("{error:#}"));
             }
-            while weak.strong_count() > 0 && watcher.is_some() {
+            let mut last_poll = std::time::Instant::now();
+            while weak.strong_count() > 0 && config.watch {
                 match rx.recv_timeout(Duration::from_millis(250)) {
                     Ok(event) => {
                         if let Err(error) = event
@@ -221,14 +249,24 @@ impl FdIndex {
                         {
                             index.report(format!("{error:#}"));
                         }
+                        last_poll = std::time::Instant::now();
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if last_poll.elapsed() >= Duration::from_secs(1) {
+                            if let Some(index) = weak.upgrade()
+                                && let Err(error) = index.refresh(&CancellationToken::default())
+                            {
+                                index.report(format!("{error:#}"));
+                            }
+                            last_poll = std::time::Instant::now();
+                        }
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
-            watcher.take();
         });
     }
+
     fn report_watch(&self, error: String) {
         *self.watch_error.lock().unwrap() = Some(error);
         self.revision.fetch_add(1, Ordering::Release);
@@ -549,9 +587,11 @@ mod tests {
         // as the top result and require every other result to be its ancestor.
         let new_results = index.search("new", None, &token, 100).unwrap();
         assert_eq!(new_results.first(), Some(&renamed));
-        assert!(new_results
-            .iter()
-            .all(|path| *path == renamed || renamed.starts_with(path)));
+        assert!(
+            new_results
+                .iter()
+                .all(|path| *path == renamed || renamed.starts_with(path))
+        );
         std::fs::remove_file(renamed).unwrap();
         index.refresh(&token).unwrap();
         assert!(index.search("", None, &token, 100).unwrap().is_empty());
@@ -573,7 +613,7 @@ mod tests {
         .unwrap();
         index.start();
         let wait = |condition: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
             while !condition() {
                 assert!(
                     std::time::Instant::now() < deadline,

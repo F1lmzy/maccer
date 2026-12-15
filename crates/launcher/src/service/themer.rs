@@ -108,30 +108,44 @@ impl Drop for ThemerState {
 fn run_reader(inner: Arc<Inner>, directory: PathBuf) {
     // Capacity one coalesces event bursts: a full channel already means "changed".
     let (signal, receiver) = mpsc::sync_channel::<()>(1);
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if event.is_ok() {
-            let _ = signal.try_send(());
-        }
-    })
-    .ok();
-    let mut watched: Option<PathBuf> = None;
+    // The platform watcher is best-effort. On some macOS environments
+    // `Watcher::watch` can block for seconds; keeping setup off the polling
+    // thread means a stalled FSEvents stream never disables the bounded
+    // reconcile fallback.
+    let watcher_inner = inner.clone();
+    let watcher_directory = directory.clone();
+    let _ = thread::Builder::new()
+        .name("maccer-themer-watch".into())
+        .spawn(move || {
+            let mut watcher =
+                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    if event.is_ok() {
+                        let _ = signal.try_send(());
+                    }
+                })
+                .ok();
+            let mut watched: Option<PathBuf> = None;
+            while !watcher_inner.stop.load(Ordering::Acquire) {
+                if let Some(watcher) = watcher.as_mut() {
+                    let desired = watch_target(&watcher_directory);
+                    if watched != desired {
+                        if let Some(previous) = watched.take() {
+                            let _ = watcher.unwatch(&previous);
+                        }
+                        if let Some(target) = desired
+                            && watcher.watch(&target, RecursiveMode::NonRecursive).is_ok()
+                        {
+                            watched = Some(target);
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
     loop {
         reconcile(&inner, &directory);
         if inner.stop.load(Ordering::Acquire) {
             break;
-        }
-        if let Some(watcher) = watcher.as_mut() {
-            let desired = watch_target(&directory);
-            if watched != desired {
-                if let Some(previous) = watched.take() {
-                    let _ = watcher.unwatch(&previous);
-                }
-                if let Some(target) = desired
-                    && watcher.watch(&target, RecursiveMode::NonRecursive).is_ok()
-                {
-                    watched = Some(target);
-                }
-            }
         }
         wait_for_change(&receiver, RECONCILE_INTERVAL);
     }

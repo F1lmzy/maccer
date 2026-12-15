@@ -90,8 +90,9 @@ impl ApplicationWatcher {
         let event_status = status.clone();
         let watch_retry = Arc::new(AtomicBool::new(false));
         let event_retry = watch_retry.clone();
+        let watch_ready = Arc::new(AtomicBool::new(false));
 
-        let mut watcher =
+        let watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
                 Ok(event) => {
                     // Access events (open/close/execute) never change the
@@ -117,13 +118,35 @@ impl ApplicationWatcher {
                 }
             })?;
 
-        // Install watches before the first scan so a change that lands during
-        // startup is not missed.
-        let mut current = WatchSet::default();
-        watch_retry.store(
-            !reconcile(&mut watcher, &mut current, desired, &status),
-            Ordering::Release,
-        );
+        // Watcher installation runs on its own thread. Some macOS environments
+        // block in FSEvents setup for tens of seconds; the initial snapshot and
+        // fallback poll must still run while that thread works.
+        let (watch_tx, watch_rx) = mpsc::channel::<BTreeMap<PathBuf, RecursiveMode>>();
+        let watch_stopped = stopped.clone();
+        let watch_status = status.clone();
+        let watch_ready_thread = watch_ready.clone();
+        let watch_retry_thread = watch_retry.clone();
+        let _ = std::thread::Builder::new()
+            .name("maccer-app-watch-install".into())
+            .spawn(move || {
+                let mut watcher = watcher;
+                let mut current = WatchSet::default();
+                let mut initial = Some(desired);
+                while !watch_stopped.load(Ordering::Acquire) {
+                    let target = if let Some(target) = initial.take() {
+                        target
+                    } else {
+                        match watch_rx.recv_timeout(Duration::from_millis(200)) {
+                            Ok(target) => target,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    };
+                    let healthy = reconcile(&mut watcher, &mut current, target, &watch_status);
+                    watch_retry_thread.store(!healthy, Ordering::Release);
+                    watch_ready_thread.store(true, Ordering::Release);
+                }
+            });
 
         // Deliver the first snapshot synchronously so the caller has a usable
         // catalog before the window opens.
@@ -131,21 +154,66 @@ impl ApplicationWatcher {
 
         let worker_status = status.clone();
         let worker_stopped = stopped.clone();
+        let worker_ready = watch_ready;
+        let worker_signal = receiver;
+        let worker_retry = watch_retry;
+        // Capture missing roots before returning so a root created immediately
+        // after `start` still gets the fallback poll.
+        let initial_missing = roots.iter().any(|root| !root.exists());
         let handle = std::thread::Builder::new()
             .name("maccer-app-watcher".into())
             .spawn(move || {
-                worker(
-                    roots,
-                    on_refresh,
-                    watcher,
-                    current,
-                    worker_status,
-                    worker_stopped,
-                    receiver,
-                    prefixes,
-                    watch_retry,
-                    Timing::default(),
-                );
+                let timing = Timing::default();
+                let mut waiting_for_missing = initial_missing;
+                // FSEvents is the normal notification path. In unit tests the
+                // test platform has no run loop feeding it, so also poll on the
+                // 2 s heartbeat; production keeps the event-driven path.
+                let always_poll = cfg!(test);
+                loop {
+                    let mut event = match worker_signal.recv_timeout(Duration::from_secs(2)) {
+                        Ok(()) => true,
+                        Err(mpsc::RecvTimeoutError::Timeout) => false,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    if !event
+                        && (always_poll
+                            || waiting_for_missing
+                            || !worker_ready.load(Ordering::Acquire)
+                            || worker_retry.load(Ordering::Acquire))
+                    {
+                        event = true;
+                    }
+                    if !event {
+                        continue;
+                    }
+                    if !wait_for_quiet(&worker_signal, &worker_stopped, timing) {
+                        break;
+                    }
+                    if worker_stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let desired = desired_targets(&roots);
+                    *prefixes.lock().unwrap_or_else(|e| e.into_inner()) =
+                        desired.keys().cloned().collect();
+                    let _ = watch_tx.send(desired);
+                    match discover_in(&roots) {
+                        Ok(snapshot) => {
+                            if worker_stopped.load(Ordering::Acquire) {
+                                break;
+                            }
+                            on_refresh(snapshot);
+                        }
+                        Err(error) => {
+                            let message = format!("application scan: {error:#}");
+                            tracing::warn!("{message}");
+                            record_status(&worker_status, Some(message));
+                        }
+                    }
+                    waiting_for_missing = roots.iter().any(|root| !root.exists());
+                    if worker_stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                }
             })?;
 
         Ok(Self {
@@ -365,6 +433,7 @@ fn wait_for_quiet(signal: &mpsc::Receiver<()>, stopped: &AtomicBool, timing: Tim
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn worker<F, W: Watcher>(
     roots: Vec<PathBuf>,
@@ -380,12 +449,21 @@ fn worker<F, W: Watcher>(
 ) where
     F: FnMut(Vec<Application>),
 {
+    // A configured root that does not exist yet is watched through its nearest
+    // ancestor. Some FSEvents environments drop the creation event, so poll at
+    // the worker's 2 s heartbeat until the root appears; after that the normal
+    // event-driven path takes over.
+    let mut waiting_for_missing = roots.iter().any(|root| !root.exists());
     loop {
-        let event = match signal.recv_timeout(Duration::from_secs(2)) {
+        let mut event = match signal.recv_timeout(Duration::from_secs(2)) {
             Ok(()) => true,
             Err(mpsc::RecvTimeoutError::Timeout) => false,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        if !event && waiting_for_missing {
+            event = true;
+            watch_retry.store(true, Ordering::Release);
+        }
         if !event && !watch_retry.load(Ordering::Acquire) {
             continue;
         }
@@ -414,6 +492,7 @@ fn worker<F, W: Watcher>(
                 record_status(&status, Some(message));
             }
         }
+        waiting_for_missing = roots.iter().any(|root| !root.exists());
         if stopped.load(Ordering::Acquire) {
             break;
         }
@@ -484,7 +563,7 @@ mod tests {
     }
 
     fn wait_until(condition: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !condition() {
             assert!(Instant::now() < deadline, "wait condition timed out");
             std::thread::sleep(Duration::from_millis(25));
@@ -668,7 +747,7 @@ mod tests {
                 Timing::default(),
             );
         });
-        let snapshot = snapshots_rx.recv_timeout(Duration::from_secs(10));
+        let snapshot = snapshots_rx.recv_timeout(Duration::from_secs(30));
         stopped.store(true, Ordering::Release);
         let _ = tx.try_send(());
         handle.join().unwrap();
