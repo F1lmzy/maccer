@@ -59,6 +59,42 @@ Configuration is read from `~/.config/maccer/config.toml`. Start from [`config/c
 
 Usage history is stored at `~/Library/Application Support/maccer/history.sqlite3`. maccer records an activation only after the action succeeds; each record includes the query text, the provider and item identifiers, the action, and a timestamp. Ranking uses per-item activation counts plus a bounded recency bonus. The database never leaves the machine; delete the file to clear history. Set `RUST_LOG=debug` for diagnostics. Startup failures display a native alert with the error chain and exit nonzero after dismissal. Hotkey conflicts display an alert but leave the app running, so Open Launcher and Quit remain available in the menu bar. Change `[launcher].hotkey` and restart to restore the shortcut. `--check` remains terminal-only and never opens an alert.
 
+### Rex agents
+
+The optional Rex extension lists AI coding agents running in Rex terminal panes.
+Enable it with `[extensions.rex] enabled = true`. The extension shells out to the
+Rex CLI (never through a shell), verifies PATH candidates so Homebrew's unrelated
+`rex` task runner is not picked, and falls back to `Rex.app`'s bundled helper. Set
+`extensions.rex.cli` to an explicit executable path to skip discovery.
+
+By default agent rows appear in the root search: with no query, working/running
+rows and finished self-modify runs are at the top; with a query, matching rows
+follow apps, settings, commands and files (`[search].agents_last = false` moves
+them ahead). Set `[extensions.rex] in_root = false` to replace the root rows with
+a `rex:agents` command that opens a searchable panel. `Ctrl-A` toggles hiding
+agents in the root search and the choice persists. Rows show the terminal title,
+harness, shortened folder (`[search].agent_folder`) and status colors from
+`[appearance]`; terminals that only report a known foreground program are shown
+as `running`. Pi session titles and Claude transcript fallbacks are handled by
+the same pure parser tests as the CLI contract.
+
+Return on an agent opens a message prompt over the live terminal output. With
+text typed, Return sends it with `rex send` followed by Enter after 80 ms; with
+no text, Return brings Rex forward on the pane (`Cmd-Return` also shows in Rex,
+`Cmd-W` closes the pane, and `[keybinds]` can change these keys). `Esc` returns to
+the root search or `rex:agents` panel. Terminal output is read through Rex's
+`format`/`blob_read` pager every second and rendered with `[extensions.rex]
+colors` (`vt` parsing keeps SGR colors/styles and maps the xterm palette).
+
+Self-modify helpers start an agent with `rex new self-modify --cwd … --json -- …`
+(allowing Rex to autostart a missing server), track the pending row until Rex
+reports the pane, watch only those panes every 3 s, persist run state under
+`~/Library/Application Support/maccer/self-modify-runs.json`, and notify when a
+run finishes. `[extensions.raymarch]` controls the command, model, effort,
+permission mode, directory, context, mute and notification settings. The shared
+service exposes the same rows and Show/Close actions; the live message prompt is
+an embedded-GPUI surface.
+
 ### Application search and icons
 
 Application metadata and fuzzy-match strings are indexed once at startup. Each query matches in memory and clones only the ranked results; it does no filesystem access or native icon extraction.

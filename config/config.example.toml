@@ -14,6 +14,58 @@ max_results = 50
 # For Pill, use kind = "pill" and the application bundle directory:
 # path = "~/pill-macos-spike/build/app/PillSpike.app"
 
+# Optional launcher extensions. Rex agent rows are opt-in.
+[extensions.rex]
+enabled = false
+# Foreground program names used when a terminal has no program status report.
+agents = ["claude", "codex", "gemini", "opencode", "aider", "amp", "cursor-agent", "goose", "crush"]
+# Empty discovers a verified `rex` on PATH and then Rex.app's bundled helper.
+# Set an explicit executable path to override discovery; it has no fallback.
+cli = ""
+refresh = 2.0
+starting_refresh = 0.4
+# true: agent rows live in root search; false: the `rex:agents` command opens a panel.
+in_root = true
+# Read terminal output as vt (colors/styles) instead of plain text.
+colors = true
+
+# Self-modify launch settings (used by the self-modify start path, independent
+# of whether agent rows are enabled).
+[extensions.raymarch]
+self_modify_rex = ""
+self_modify_command = "claude"
+self_modify_model = ""
+self_modify_effort = ""
+self_modify_permission_mode = ""
+self_modify_dir = ""
+self_modify_notify = true
+self_modify_notify_opens_agent = true
+self_modify_mute = false
+self_modify_context = ""
+
+[search]
+# With text typed, agent rows follow apps, settings, commands and files.
+agents_last = true
+# Right-meta folder shortening limit; 0 disables shortening.
+agent_folder = 12
+
+[keybinds]
+toggle_agents = ["ctrl+a"]
+open_in_app = ["cmd+return"]
+close_agent = ["cmd+w"]
+scroll_up = []
+scroll_down = []
+
+[appearance]
+working = "#dbbc7f"
+self_modify = "#d699b6"
+finished_agent = "#7fbbb3"
+blocked_agent = "#e67e80"
+terminal_fit = false
+
+[commands.symbols]
+"rex:agents" = "sparkles"
+
 [providers.apps]
 enabled = true
 prefix = "/apps"
