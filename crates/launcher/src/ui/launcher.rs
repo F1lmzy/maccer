@@ -4,9 +4,10 @@ use std::{
     sync::Arc,
 };
 
+use crate::config::KeybindsConfig;
 use crate::core::{
-    Action, ActionId, ActionOutcome, CancellationToken, HistoryStore, Item, Preview,
-    SearchCoordinator, UsageEvent,
+    Action, ActionId, ActionOutcome, CancellationToken, HistoryStore, Item, ItemId, Preview,
+    ProviderId, SearchCoordinator, UsageEvent,
 };
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -41,7 +42,12 @@ actions!(
         CopyOutput,
         TogglePreview,
         Quit,
-        Escape
+        Escape,
+        ToggleAgents,
+        OpenInApp,
+        CloseAgent,
+        ScrollPreviewUp,
+        ScrollPreviewDown
     ]
 );
 
@@ -170,6 +176,10 @@ pub struct LauncherOptions {
     pub web: WebPreviewOptions,
     /// Show the leading 25.5 pt icon/symbol slot on result rows.
     pub show_icons: bool,
+    /// Shared Rex handle when `[extensions.rex].enabled` is true.
+    pub rex: Option<crate::rex::RexHandle>,
+    /// Configurable keybind lists for agent rows and the message prompt.
+    pub keybinds: KeybindsConfig,
 }
 
 impl Default for LauncherOptions {
@@ -179,6 +189,8 @@ impl Default for LauncherOptions {
             max_results: 50,
             web: WebPreviewOptions::default(),
             show_icons: true,
+            rex: None,
+            keybinds: KeybindsConfig::default(),
         }
     }
 }
@@ -237,6 +249,116 @@ struct PendingInput {
     field: crate::ui::service_backend::ServiceActionInput,
     /// Chosen option for a select field; always 0 for text.
     index: usize,
+}
+
+/// The live message prompt opened by activating an agent row.
+#[derive(Clone)]
+struct RexPrompt {
+    terminal: crate::rex::Terminal,
+    app: String,
+    place: String,
+    status: String,
+    /// 0 = send row when text is present, otherwise show row; 1 = show row
+    /// when the send row is visible.
+    selected: usize,
+}
+
+#[derive(Clone, Copy)]
+struct RexColors {
+    working: gpui::Hsla,
+    self_modify: gpui::Hsla,
+    finished_agent: gpui::Hsla,
+    blocked_agent: gpui::Hsla,
+}
+
+impl RexColors {
+    fn from_handle(handle: Option<&crate::rex::RexHandle>, fallback: &Theme) -> Self {
+        let parse = |value: &str, default: gpui::Hsla| {
+            crate::ui::theme::parse_color(value).unwrap_or(default)
+        };
+        match handle {
+            Some(handle) => {
+                let a = &handle.settings().appearance;
+                Self {
+                    working: parse(&a.working, fallback.accent),
+                    self_modify: parse(&a.self_modify, fallback.accent),
+                    finished_agent: parse(&a.finished_agent, fallback.accent),
+                    blocked_agent: parse(&a.blocked_agent, fallback.error),
+                }
+            }
+            None => Self {
+                working: parse("#dbbc7f", fallback.accent),
+                self_modify: parse("#d699b6", fallback.accent),
+                finished_agent: parse("#7fbbb3", fallback.accent),
+                blocked_agent: parse("#e67e80", fallback.error),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RexPromptAction {
+    Send,
+    Show,
+}
+
+#[derive(Clone)]
+struct RexPromptRow {
+    id: &'static str,
+    title: String,
+    symbol: &'static str,
+    meta: Option<String>,
+    action: RexPromptAction,
+}
+
+fn rex_prompt_rows(prompt: &RexPrompt, text: &str) -> Vec<RexPromptRow> {
+    let mut rows = Vec::new();
+    if !text.trim().is_empty() {
+        rows.push(RexPromptRow {
+            id: "send",
+            title: format!("Send to {}: {}", prompt.app, text.trim()),
+            symbol: "paperplane",
+            meta: None,
+            action: RexPromptAction::Send,
+        });
+    }
+    rows.push(RexPromptRow {
+        id: "show",
+        title: format!("Show {} in Rex", prompt.app),
+        symbol: "macwindow",
+        meta: Some(prompt.status.clone()),
+        action: RexPromptAction::Show,
+    });
+    rows
+}
+
+/// Translate Raymarch-style keybind strings (`cmd+return`, `ctrl+a`) into the
+/// keystroke syntax GPUI parses on macOS (`cmd-enter`, `ctrl-a`).
+fn gpui_keybind(binding: &str) -> Option<String> {
+    let binding = binding.trim();
+    if binding.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = binding
+        .split(['+', '-'])
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.to_lowercase().as_str() {
+            "cmd" | "command" | "super" => "cmd".into(),
+            "ctrl" | "control" => "ctrl".into(),
+            "alt" | "option" | "opt" => "alt".into(),
+            "return" | "enter" => "enter".into(),
+            "space" => "space".into(),
+            "esc" | "escape" => "escape".into(),
+            other => other.to_owned(),
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    // Modifiers come before the key in GPUI keystrokes.
+    let key = parts.pop().unwrap();
+    parts.push(key);
+    Some(parts.join("-"))
 }
 
 pub struct Launcher {
@@ -351,6 +473,11 @@ pub struct Launcher {
     web_preview: Option<crate::macos::WebPreview>,
     /// The pending idle release; dropping it cancels the release.
     web_preview_idle: Option<gpui::Task<()>>,
+    rex_prompt: Option<RexPrompt>,
+    rex_output: Option<String>,
+    rex_output_generation: u64,
+    rex_output_scroll: ScrollHandle,
+    rex_status: Option<String>,
 }
 
 pub fn open_launcher(
@@ -381,6 +508,7 @@ fn open_launcher_backend(
     options: LauncherOptions,
     cx: &mut App,
 ) -> Result<WindowHandle<Launcher>> {
+    let keybinds = options.keybinds.clone();
     search_input::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("down", MoveDown, Some("Launcher")),
@@ -397,7 +525,6 @@ fn open_launcher_backend(
         KeyBinding::new("left", MoveUp, Some("Filmstrip")),
         KeyBinding::new("right", MoveDown, Some("Filmstrip")),
         KeyBinding::new("enter", Confirm, Some("Launcher")),
-        KeyBinding::new("cmd-enter", OpenActions, Some("Launcher")),
         KeyBinding::new("cmd-k", OpenActions, Some("Launcher")),
         KeyBinding::new("cmd-p", ProviderPicker, Some("Launcher")),
         KeyBinding::new("tab", NextAction, Some("Launcher")),
@@ -406,6 +533,33 @@ fn open_launcher_backend(
         KeyBinding::new("cmd-shift-p", TogglePreview, Some("Launcher")),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
+    let mut extra_bindings = Vec::new();
+    for key in &keybinds.toggle_agents {
+        if let Some(key) = gpui_keybind(key) {
+            extra_bindings.push(KeyBinding::new(&key, ToggleAgents, Some("Launcher")));
+        }
+    }
+    for key in &keybinds.open_in_app {
+        if let Some(key) = gpui_keybind(key) {
+            extra_bindings.push(KeyBinding::new(&key, OpenInApp, Some("Launcher")));
+        }
+    }
+    for key in &keybinds.close_agent {
+        if let Some(key) = gpui_keybind(key) {
+            extra_bindings.push(KeyBinding::new(&key, CloseAgent, Some("Launcher")));
+        }
+    }
+    for key in &keybinds.scroll_up {
+        if let Some(key) = gpui_keybind(key) {
+            extra_bindings.push(KeyBinding::new(&key, ScrollPreviewUp, Some("Launcher")));
+        }
+    }
+    for key in &keybinds.scroll_down {
+        if let Some(key) = gpui_keybind(key) {
+            extra_bindings.push(KeyBinding::new(&key, ScrollPreviewDown, Some("Launcher")));
+        }
+    }
+    cx.bind_keys(extra_bindings);
     cx.on_action(|_: &Quit, cx| cx.quit());
     let base_width = options.width.clamp(WINDOW_W_MIN, WINDOW_W_MAX);
     let display_bounds = cx
@@ -518,6 +672,11 @@ fn open_launcher_backend(
                     web_host: None,
                     web_preview: None,
                     web_preview_idle: None,
+                    rex_prompt: None,
+                    rex_output: None,
+                    rex_output_generation: 0,
+                    rex_output_scroll: ScrollHandle::new(),
+                    rex_status: None,
                 });
                 let refresh = launcher.downgrade();
                 let mut revisions: Vec<(String, u64)> = Vec::new();
@@ -582,8 +741,18 @@ fn open_launcher_backend(
                                 SearchInputEvent::Changed(query) => {
                                     // The editor already holds this edit. Do not echo queued
                                     // text back and reset the caret or IME composition.
-                                    this.query_changed(query, cx);
-                                    this.start_search(cx);
+                                    if this.state.screen == Some(Screen::RexPrompt) {
+                                        this.state.query = query;
+                                        if let Some(prompt) = this.rex_prompt.as_mut() {
+                                            let count =
+                                                rex_prompt_rows(prompt, &this.state.query).len();
+                                            prompt.selected =
+                                                prompt.selected.min(count.saturating_sub(1));
+                                        }
+                                    } else {
+                                        this.query_changed(query, cx);
+                                        this.start_search(cx);
+                                    }
                                 }
                                 // The strip is showing, so an arrow is a step through the
                                 // wallpapers rather than a caret move.
@@ -1415,6 +1584,10 @@ impl Launcher {
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Remember which application the user was in before the launcher takes
         // focus. Never replace a captured target while already shown.
+        self.stop_rex_output();
+        self.rex_prompt = None;
+        self.rex_output = None;
+        self.rex_status = None;
         self.prepare_web_host(window);
         self.capture_paste_target();
         self.state.screen = Some(Screen::Search);
@@ -1447,6 +1620,9 @@ impl Launcher {
     }
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
+        self.stop_rex_output();
+        self.rex_prompt = None;
+        self.rex_output = None;
         self.hide_web_preview(cx);
         self.state.screen = None;
         self.fixed_top_offset = None;
@@ -1471,6 +1647,303 @@ impl Launcher {
             cx.hide();
         }
         cx.notify();
+    }
+
+    fn stop_rex_output(&mut self) {
+        self.rex_output_generation = self.rex_output_generation.wrapping_add(1);
+        self.rex_output = None;
+        self.rex_output_scroll.set_offset(Default::default());
+    }
+
+    fn open_rex_prompt(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let Some(handle) = self.options.rex.clone() else {
+            return;
+        };
+        let Some(terminal) = rex_terminal_from_item(item) else {
+            return;
+        };
+        let payload = &item.payload;
+        let app = payload
+            .get("app")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("agent")
+            .to_owned();
+        let place = payload
+            .get("place")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let status = payload
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        handle.opened(&terminal.block_id);
+        self.hide_web_preview(cx);
+        self.clear_preview(cx);
+        self.stop_rex_output();
+        let generation = self.rex_output_generation;
+        self.rex_prompt = Some(RexPrompt {
+            terminal: terminal.clone(),
+            app,
+            place,
+            status,
+            selected: 0,
+        });
+        self.state.screen = Some(Screen::RexPrompt);
+        self.state.query.clear();
+        self.state.items.clear();
+        self.state.searching = false;
+        self.state.selection = Default::default();
+        self.actions.clear();
+        self.action_item = None;
+        self.error = None;
+        self.search_input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        let handle_loop = handle;
+        let terminal_loop = terminal;
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            loop {
+                let alive = this
+                    .update(cx, |this, _| {
+                        this.rex_output_generation == generation && this.rex_prompt.is_some()
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+                let read_handle = handle_loop.clone();
+                let read_terminal = terminal_loop.clone();
+                let output = cx
+                    .background_executor()
+                    .spawn(async move { read_handle.read_output(&read_terminal) })
+                    .await;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if this.rex_output_generation != generation || this.rex_prompt.is_none() {
+                            return false;
+                        }
+                        let shown =
+                            output.unwrap_or_else(|| "This terminal can't be read".to_owned());
+                        if this.rex_output.as_deref() != Some(shown.as_str()) {
+                            this.rex_output = Some(shown);
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn back_from_rex_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rex_prompt.is_none() {
+            return;
+        }
+        self.stop_rex_output();
+        self.rex_prompt = None;
+        self.rex_output = None;
+        self.state.screen = Some(Screen::Search);
+        let query = match &self.options.rex {
+            Some(handle) if !handle.settings().in_root => {
+                format!("{} ", crate::rex::COMMAND_PREFIX)
+            }
+            _ => String::new(),
+        };
+        self.replace_query(query, cx);
+        self.start_search(cx);
+        window.focus(&self.search_input.read(cx).focus_handle(cx));
+        self.resize_window(window);
+        cx.notify();
+    }
+
+    fn show_in_rex_terminal(&mut self, terminal: crate::rex::Terminal, cx: &mut Context<Self>) {
+        if let Some(handle) = self.options.rex.clone() {
+            handle.opened(&terminal.block_id);
+            handle.show_async(terminal);
+        }
+        self.stop_rex_output();
+        self.rex_prompt = None;
+        self.rex_output = None;
+        self.hide(cx);
+    }
+
+    fn show_rex_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.rex_prompt.clone() else {
+            return;
+        };
+        self.show_in_rex_terminal(prompt.terminal, cx);
+    }
+
+    fn confirm_rex_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.rex_prompt.clone() else {
+            return;
+        };
+        let text = self.search_input.read(cx).text().trim().to_owned();
+        let rows = rex_prompt_rows(&prompt, &text);
+        let index = prompt.selected.min(rows.len().saturating_sub(1));
+        let Some(row) = rows.get(index) else {
+            return;
+        };
+        match row.action {
+            RexPromptAction::Send => {
+                if let Some(handle) = self.options.rex.clone() {
+                    handle.send_async(prompt.terminal.clone(), text);
+                }
+                self.back_from_rex_prompt(window, cx);
+            }
+            RexPromptAction::Show => self.show_in_rex_terminal(prompt.terminal, cx),
+        }
+    }
+
+    fn activate_rex_prompt_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prompt) = self.rex_prompt.as_mut() {
+            let count = rex_prompt_rows(prompt, &self.search_input.read(cx).text());
+            if index < count.len() {
+                prompt.selected = index;
+            }
+        }
+        self.confirm_rex_prompt(window, cx);
+    }
+
+    fn open_in_app_item(&mut self, item: &Item, cx: &mut Context<Self>) {
+        if let Some(terminal) = rex_terminal_from_item(item) {
+            self.show_in_rex_terminal(terminal, cx);
+        }
+    }
+
+    fn on_toggle_agents(&mut self, _: &ToggleAgents, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(handle) = self.options.rex.clone() else {
+            return;
+        };
+        let hidden = handle.toggle_hidden();
+        self.rex_status = Some(
+            if hidden {
+                "Agents hidden"
+            } else {
+                "Agents shown"
+            }
+            .into(),
+        );
+        if self.state.screen == Some(Screen::Search) {
+            self.start_search(cx);
+        }
+        cx.notify();
+    }
+
+    fn scroll_rex_preview(&mut self, delta: f32, cx: &mut Context<Self>) {
+        if self.state.screen != Some(Screen::RexPrompt) {
+            return;
+        }
+        let mut offset = self.rex_output_scroll.offset();
+        offset.y += px(delta);
+        self.rex_output_scroll.set_offset(offset);
+        cx.notify();
+    }
+
+    fn on_scroll_preview_up(
+        &mut self,
+        _: &ScrollPreviewUp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll_rex_preview(-BODY_H / 2., cx);
+    }
+
+    fn on_scroll_preview_down(
+        &mut self,
+        _: &ScrollPreviewDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll_rex_preview(BODY_H / 2., cx);
+    }
+
+    fn on_open_in_app(&mut self, _: &OpenInApp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.screen == Some(Screen::RexPrompt) {
+            self.show_rex_prompt(cx);
+            return;
+        }
+        if self.options.rex.is_some()
+            && let Some(item) = self.state.selection.current(&self.state.items).cloned()
+            && item.provider.0 == crate::rex::PROVIDER_ID
+            && item.payload.get("kind").and_then(serde_json::Value::as_str) == Some("agent")
+        {
+            self.open_in_app_item(&item, cx);
+            return;
+        }
+        // Non-agent rows keep maccer's previous Cmd-Return behavior: open the
+        // actions overlay.
+        self.on_actions(&OpenActions, window, cx);
+    }
+
+    fn on_close_agent(&mut self, _: &CloseAgent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.screen == Some(Screen::RexPrompt) {
+            if let Some(prompt) = self.rex_prompt.clone()
+                && let Some(handle) = self.options.rex.clone()
+            {
+                handle.close_async(prompt.terminal);
+            }
+            self.back_from_rex_prompt(window, cx);
+            return;
+        }
+        if self.state.screen == Some(Screen::Search)
+            && self.options.rex.is_some()
+            && let Some(item) = self.state.selection.current(&self.state.items).cloned()
+            && item.provider.0 == crate::rex::PROVIDER_ID
+            && item.payload.get("kind").and_then(serde_json::Value::as_str) == Some("agent")
+            && let Some(terminal) = rex_terminal_from_item(&item)
+        {
+            if let Some(handle) = self.options.rex.clone() {
+                handle.close_async(terminal);
+            }
+            self.start_search(cx);
+            cx.notify();
+        }
+    }
+
+    fn rex_prompt_panel(&self, height: f32, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+        let raw = self
+            .rex_output
+            .clone()
+            .unwrap_or_else(|| "Reading the terminal…".to_owned());
+        let colors = self
+            .options
+            .rex
+            .as_ref()
+            .map(|handle| handle.settings().colors)
+            .unwrap_or(false);
+        let text = crate::rex::terminal_text::render_plain(&raw, colors);
+        div()
+            .id("rex-agent-output")
+            .debug_selector(|| "rex-agent-output".into())
+            .w(px(PREVIEW_WIDTH))
+            .h(px(height))
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(theme.divider)
+            .px(px(12.))
+            .py(px(10.))
+            .overflow_y_scroll()
+            .track_scroll(&self.rex_output_scroll)
+            .font_family("Menlo")
+            .text_size(px(11.5))
+            .line_height(px(15.))
+            .text_color(theme.foreground)
+            .child(text)
     }
 
     fn replace_query(&mut self, query: String, cx: &mut Context<Self>) {
@@ -1663,7 +2136,7 @@ impl Launcher {
             return self.strip_geometry().width();
         }
         let base = self.base_width();
-        if self.has_preview() {
+        if self.has_preview() || self.state.screen == Some(Screen::RexPrompt) {
             base + PREVIEW_WIDTH
         } else {
             base
@@ -1672,6 +2145,11 @@ impl Launcher {
 
     /// Placeholder phrase for the current scope (§9).
     fn search_placeholder(&self) -> String {
+        if self.state.screen == Some(Screen::RexPrompt)
+            && let Some(prompt) = &self.rex_prompt
+        {
+            return format!("message {} in {}", prompt.app, prompt.place);
+        }
         if self.is_filmstrip() {
             return if self.is_palette_strip() {
                 "search themes".into()
@@ -1696,6 +2174,9 @@ impl Launcher {
         }
         if query.starts_with(':') {
             return "search clipboard".into();
+        }
+        if query.trim_start().starts_with(crate::rex::COMMAND_PREFIX) {
+            return "search agents".into();
         }
         if self
             .service
@@ -2608,6 +3089,16 @@ impl Launcher {
     }
 
     fn move_selection(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.screen == Some(Screen::RexPrompt) {
+            let text = self.search_input.read(cx).text();
+            if let Some(prompt) = self.rex_prompt.as_mut() {
+                let count = rex_prompt_rows(prompt, &text).len().max(1);
+                prompt.selected =
+                    (prompt.selected as isize + delta).rem_euclid(count as isize) as usize;
+            }
+            cx.notify();
+            return;
+        }
         // A provider dialog is modal while it is open: arrows move its choice
         // list, never the results underneath it.
         if self.move_input(delta, cx) {
@@ -2699,6 +3190,10 @@ impl Launcher {
     }
 
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.screen == Some(Screen::RexPrompt) {
+            self.back_from_rex_prompt(window, cx);
+            return;
+        }
         // The actions overlay closes before leaving the search screen.
         if self.state.screen == Some(Screen::Actions) && self.pending_input.is_none() {
             self.close_actions_overlay(cx);
@@ -2788,6 +3283,7 @@ impl Launcher {
     fn on_actions(&mut self, _: &OpenActions, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_input.is_some()
             || self.state.screen == Some(Screen::Output)
+            || self.state.screen == Some(Screen::RexPrompt)
             || self.state.searching
         {
             return;
@@ -2889,7 +3385,11 @@ impl Launcher {
         self.start_search(cx);
     }
 
-    fn on_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.screen == Some(Screen::RexPrompt) {
+            self.confirm_rex_prompt(window, cx);
+            return;
+        }
         // A provider dialog is the innermost thing on screen: Return submits it.
         if self.pending_input.is_some() {
             self.submit_input(cx);
@@ -2940,6 +3440,11 @@ impl Launcher {
         } else if let Some(item) = self.state.selection.current(&self.state.items).cloned() {
             if item.provider.0 == "picker" {
                 self.select_provider(&item, cx);
+            } else if self.options.rex.is_some()
+                && item.provider.0 == crate::rex::PROVIDER_ID
+                && item.payload.get("kind").and_then(serde_json::Value::as_str) == Some("agent")
+            {
+                self.open_rex_prompt(&item, cx);
             } else {
                 self.refresh_actions();
                 // Return runs the selection's own first action, not a command
@@ -3324,6 +3829,8 @@ impl Render for Launcher {
         self.actions_input
             .update(cx, |input, cx| input.set_theme(theme.clone(), cx));
         let state = self.state.screen.clone();
+        let rex_prompt = self.rex_prompt.clone();
+        let rex_colors = RexColors::from_handle(self.options.rex.as_ref(), &theme);
         let confirmation = self
             .service
             .as_ref()
@@ -3419,7 +3926,12 @@ impl Render for Launcher {
                 app_empty_slots.insert(key);
                 continue;
             }
-            let symbol_name = if item.provider.0 == "apps" {
+            let symbol_name = if item.provider.0 == "rex" {
+                item.payload
+                    .get("symbol")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            } else if item.provider.0 == "apps" {
                 Some("app".to_owned())
             } else {
                 row_meta::item_symbol(item)
@@ -3428,6 +3940,18 @@ impl Render for Launcher {
                 && let Some(image) = self.request_symbol(&name, &theme, scale, cx)
             {
                 symbol_images.insert(key, image);
+            }
+        }
+
+        if state == Some(Screen::RexPrompt)
+            && let Some(prompt) = &rex_prompt
+        {
+            let text = self.search_input.read(cx).text();
+            for row in rex_prompt_rows(prompt, &text) {
+                let key = ("rex-prompt".to_owned(), format!("rex-prompt:{}", row.id));
+                if let Some(image) = self.request_symbol(row.symbol, &theme, scale, cx) {
+                    symbol_images.insert(key, image);
+                }
             }
         }
 
@@ -3447,6 +3971,11 @@ impl Render for Launcher {
             .on_action(cx.listener(Self::on_escape))
             .on_action(cx.listener(Self::on_copy_output))
             .on_action(cx.listener(Self::on_toggle_preview))
+            .on_action(cx.listener(Self::on_toggle_agents))
+            .on_action(cx.listener(Self::on_open_in_app))
+            .on_action(cx.listener(Self::on_close_agent))
+            .on_action(cx.listener(Self::on_scroll_preview_up))
+            .on_action(cx.listener(Self::on_scroll_preview_down))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .on_mouse_move(cx.listener(Self::on_drag_move))
             .on_mouse_up(
@@ -3731,7 +4260,89 @@ impl Render for Launcher {
         }
 
         // ── Body ────────────────────────────────────────────────────────────
-        if state == Some(Screen::Output) {
+        if state == Some(Screen::RexPrompt) {
+            let body_height = BODY_H;
+            let list_width = self.base_width();
+            let text = self.search_input.read(cx).text();
+            let mut left = div()
+                .w(px(list_width))
+                .h(px(body_height))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden();
+            if let Some(prompt) = &rex_prompt {
+                let rows = rex_prompt_rows(prompt, &text);
+                let metas: Vec<Option<String>> = rows.iter().map(|row| row.meta.clone()).collect();
+                let meta_column = meta_column_width(
+                    metas.iter().filter_map(|meta| meta.as_deref()),
+                    list_width - ROW_X * 2.,
+                );
+                let selected_index = prompt.selected.min(rows.len().saturating_sub(1));
+                for (index, row) in rows.iter().enumerate() {
+                    let item = Item {
+                        id: ItemId(format!("rex-prompt:{}", row.id)),
+                        provider: ProviderId("rex-prompt".into()),
+                        title: row.title.clone(),
+                        subtitle: row.meta.clone(),
+                        keywords: Vec::new(),
+                        icon: Some(crate::core::IconDescriptor::Text("•".into())),
+                        score: 0.0,
+                        payload: serde_json::json!({"symbol": row.symbol}),
+                    };
+                    let selected = index == selected_index;
+                    let symbol_image = symbol_images
+                        .get(&(item.provider.0.clone(), item.id.0.clone()))
+                        .cloned();
+                    let view = cx.entity().downgrade();
+                    let row_index = index;
+                    left = left.child(
+                        div()
+                            .w_full()
+                            .px(px(ROW_X))
+                            .h(px(ROW_H))
+                            .id(("rex-prompt-row", index))
+                            .child(
+                                result_row(
+                                    &item,
+                                    selected,
+                                    false,
+                                    &theme,
+                                    None,
+                                    symbol_image,
+                                    show_icons,
+                                    row.meta.clone(),
+                                    meta_column,
+                                    false,
+                                    None,
+                                    None,
+                                )
+                                .h_full(),
+                            )
+                            .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    if event.click_count == 2 {
+                                        this.activate_rex_prompt_row(row_index, window, cx);
+                                    } else if let Some(prompt) = this.rex_prompt.as_mut() {
+                                        prompt.selected = row_index;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+            }
+            let body = div()
+                .debug_selector(|| "launcher-body".into())
+                .w_full()
+                .h(px(body_height))
+                .flex_shrink_0()
+                .flex()
+                .overflow_hidden()
+                .child(left)
+                .child(self.rex_prompt_panel(body_height, &theme));
+            root = root.child(body);
+        } else if state == Some(Screen::Output) {
             if let Some((title, text)) = &self.output {
                 root = root.child(
                     div()
@@ -3868,7 +4479,20 @@ impl Render for Launcher {
                 };
                 let visible_count = visible_result_count(items.len()).min(capacity).max(1);
                 let row_width = list_width - ROW_X * 2.;
-                let metas: Vec<Option<String>> = items.iter().map(row_meta).collect();
+                let metas: Vec<Option<String>> = items
+                    .iter()
+                    .map(|item| {
+                        if item.provider.0 == "rex" {
+                            item.payload
+                                .get("dirShort")
+                                .and_then(serde_json::Value::as_str)
+                                .filter(|meta| !meta.is_empty())
+                                .map(str::to_owned)
+                        } else {
+                            row_meta(item)
+                        }
+                    })
+                    .collect();
                 let meta_range = self
                     .icon_viewport
                     .as_ref()
@@ -3885,6 +4509,7 @@ impl Render for Launcher {
                 let row_theme = theme.clone();
                 let selected_for_rows = selected.clone();
                 let running_for_rows = running_anchor.clone();
+                let rex_colors_for_rows = rex_colors;
                 let rows_view = cx.entity().downgrade();
                 let items_for_list = items.clone();
                 let icon_images = self.icon_cache.clone();
@@ -3911,10 +4536,25 @@ impl Render for Launcher {
                                     selected_for_rows.as_ref().is_some_and(|(p, id)| {
                                         p == &item.provider.0 && id == &item.id.0
                                     });
+                                let is_rex_agent = item.provider.0 == "rex"
+                                    && item.payload.get("kind").and_then(serde_json::Value::as_str)
+                                        == Some("agent");
+                                let agent_working = is_rex_agent
+                                    && item
+                                        .payload
+                                        .get("working")
+                                        .and_then(serde_json::Value::as_bool)
+                                        == Some(true);
+                                let busy = item
+                                    .payload
+                                    .get("busy")
+                                    .and_then(serde_json::Value::as_bool)
+                                    == Some(true);
                                 let is_running =
                                     running_for_rows.as_ref().is_some_and(|(p, id, _)| {
                                         p == &item.provider.0 && id == &item.id.0
-                                    });
+                                    }) || agent_working
+                                        || busy;
                                 let image_key = service_icon_sources_for_list
                                     .get(&(item.provider.0.clone(), item.id.0.clone()))
                                     .map(PathBuf::from)
@@ -3930,6 +4570,53 @@ impl Render for Launcher {
                                 let symbol_image = symbol_images_for_list.get(&item_key).cloned();
                                 let app_slot_empty = app_empty_for_list.contains(&item_key);
                                 let meta = metas.get(index).cloned().flatten();
+                                let agent_title_color = if is_rex_agent && !is_selected {
+                                    let self_modify = item
+                                        .payload
+                                        .get("selfModify")
+                                        .and_then(serde_json::Value::as_bool)
+                                        == Some(true);
+                                    let finished = item
+                                        .payload
+                                        .get("finishedAgent")
+                                        .and_then(serde_json::Value::as_bool)
+                                        == Some(true);
+                                    let blocked = item
+                                        .payload
+                                        .get("blocked")
+                                        .and_then(serde_json::Value::as_bool)
+                                        == Some(true);
+                                    if self_modify {
+                                        Some(rex_colors_for_rows.self_modify)
+                                    } else if finished {
+                                        Some(rex_colors_for_rows.finished_agent)
+                                    } else if blocked {
+                                        Some(rex_colors_for_rows.blocked_agent)
+                                    } else if agent_working {
+                                        Some(rex_colors_for_rows.working)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                let agent_spinner_color =
+                                    if is_rex_agent && (agent_working || is_running) {
+                                        let self_modify = item
+                                            .payload
+                                            .get("selfModify")
+                                            .and_then(serde_json::Value::as_bool)
+                                            == Some(true);
+                                        if self_modify {
+                                            Some(rex_colors_for_rows.self_modify)
+                                        } else if agent_working {
+                                            Some(rex_colors_for_rows.working)
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
                                 let view = list_for_click.clone();
                                 let item_for_click = item.clone();
                                 div()
@@ -3949,6 +4636,8 @@ impl Render for Launcher {
                                             meta,
                                             meta_column,
                                             app_slot_empty,
+                                            agent_title_color,
+                                            agent_spinner_color,
                                         )
                                         .h_full(),
                                     )
@@ -4016,6 +4705,10 @@ impl Render for Launcher {
             && items.is_empty()
         {
             Some((error.clone(), theme.error))
+        } else if state != Some(Screen::RexPrompt)
+            && let Some(rex_status) = &self.rex_status
+        {
+            Some((rex_status.clone(), theme.muted))
         } else {
             None
         };
@@ -4033,6 +4726,22 @@ impl Render for Launcher {
             );
             left_cluster = left_cluster.child(back);
             left_width += footer_hint_width("Back", &["Esc".to_owned()]);
+        } else if state == Some(Screen::RexPrompt)
+            && let Some(prompt) = &rex_prompt
+        {
+            let count = rex_prompt_rows(prompt, &self.search_input.read(cx).text())
+                .len()
+                .max(1);
+            let position = format!("{}/{}", prompt.selected.min(count - 1) + 1, count);
+            left_cluster = left_cluster.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(13.))
+                    .line_height(px(15.))
+                    .text_color(theme.foreground)
+                    .child(position.clone()),
+            );
+            left_width += text_width(&position, 13.);
         } else if let Some(count) = &selected_position {
             left_cluster = left_cluster.child(
                 div()
@@ -4067,6 +4776,25 @@ impl Render for Launcher {
                 "Copy",
                 &["⌘", "C"],
                 Some(HintAction::Copy),
+                true,
+            ));
+        } else if state == Some(Screen::RexPrompt) {
+            hints.push(FooterHintSpec::new(
+                "Back",
+                &["Esc"],
+                Some(HintAction::Escape),
+                true,
+            ));
+            hints.push(FooterHintSpec::new(
+                "Show",
+                &["⌘", "↩"],
+                Some(HintAction::OpenInApp),
+                true,
+            ));
+            hints.push(FooterHintSpec::new(
+                "Close",
+                &["⌘", "W"],
+                Some(HintAction::CloseAgent),
                 true,
             ));
         } else if self.is_palette_strip() {
@@ -4143,6 +4871,9 @@ impl Render for Launcher {
                             }
                             HintAction::Confirm => this.on_confirm(&Confirm, window, cx),
                             HintAction::Copy => this.on_copy_output(&CopyOutput, window, cx),
+                            HintAction::Escape => this.on_escape(&Escape, window, cx),
+                            HintAction::OpenInApp => this.on_open_in_app(&OpenInApp, window, cx),
+                            HintAction::CloseAgent => this.on_close_agent(&CloseAgent, window, cx),
                         });
                     },
                 );
@@ -4399,6 +5130,9 @@ enum HintAction {
     TogglePreview,
     Confirm,
     Copy,
+    Escape,
+    OpenInApp,
+    CloseAgent,
 }
 
 struct FooterHintSpec {
@@ -4477,6 +5211,11 @@ fn service_action_is_current(in_flight: Option<u64>, request: u64) -> bool {
 /// copies into the payload; embedded web rows carry the same URL there. Keying
 /// on the link rather than on a provider id is what lets any provider publish a
 /// page the frontend can render itself.
+fn rex_terminal_from_item(item: &Item) -> Option<crate::rex::Terminal> {
+    let value = item.payload.get("terminal")?;
+    serde_json::from_value(value.clone()).ok()
+}
+
 fn web_link_url(item: &Item) -> Option<String> {
     let url = item
         .payload
@@ -4582,12 +5321,14 @@ fn result_row(
     meta: Option<String>,
     meta_column: Option<f32>,
     app_slot_empty: bool,
+    agent_title_color: Option<gpui::Hsla>,
+    agent_spinner_color: Option<gpui::Hsla>,
 ) -> gpui::Div {
-    let title_color = if selected {
+    let title_color = agent_title_color.unwrap_or(if selected {
         theme.on_selection
     } else {
         theme.foreground
-    };
+    });
     let meta_color = if selected {
         theme.on_selection
     } else {
@@ -4662,7 +5403,7 @@ fn result_row(
         row = row.child(slot);
     }
     if running {
-        let spin_color = theme.muted;
+        let spin_color = agent_spinner_color.unwrap_or(theme.muted);
         row = row.child(
             div()
                 .debug_selector(|| format!("suggestion-running-{}", item.id.0))
@@ -10258,5 +10999,42 @@ mod tests {
         assert_eq!(THEME_STRIP.band(), 208.);
         assert_eq!(THEME_STRIP.window_height(), 298.);
         assert_eq!(STRIP_CHROME, 90.);
+    }
+
+    #[test]
+    fn rex_keybind_strings_translate_to_gpui_keystrokes() {
+        assert_eq!(gpui_keybind("cmd+return").as_deref(), Some("cmd-enter"));
+        assert_eq!(gpui_keybind("ctrl+a").as_deref(), Some("ctrl-a"));
+        assert_eq!(gpui_keybind("cmd+w").as_deref(), Some("cmd-w"));
+        assert_eq!(
+            gpui_keybind("shift+cmd+return").as_deref(),
+            Some("shift-cmd-enter")
+        );
+        assert_eq!(gpui_keybind("  "), None);
+    }
+
+    #[test]
+    fn rex_prompt_rows_put_send_first_only_when_text_is_present() {
+        let prompt = RexPrompt {
+            terminal: crate::rex::Terminal::default(),
+            app: "claude".into(),
+            place: "eager-moor".into(),
+            status: "working".into(),
+            selected: 0,
+        };
+        let empty = rex_prompt_rows(&prompt, "   ");
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].title, "Show claude in Rex");
+        assert_eq!(empty[0].symbol, "macwindow");
+        assert_eq!(empty[0].meta.as_deref(), Some("working"));
+        assert!(matches!(empty[0].action, RexPromptAction::Show));
+
+        let typed = rex_prompt_rows(&prompt, " fix it ");
+        assert_eq!(typed.len(), 2);
+        assert_eq!(typed[0].title, "Send to claude: fix it");
+        assert_eq!(typed[0].symbol, "paperplane");
+        assert_eq!(typed[0].meta, None);
+        assert!(matches!(typed[0].action, RexPromptAction::Send));
+        assert!(matches!(typed[1].action, RexPromptAction::Show));
     }
 }

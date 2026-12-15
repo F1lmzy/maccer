@@ -5,6 +5,7 @@ pub(crate) enum Screen {
     Search,
     Actions,
     Output,
+    RexPrompt,
 }
 
 #[derive(Default)]
@@ -113,7 +114,7 @@ impl LauncherState {
 
     pub fn escape(&mut self) -> EscapeResult {
         match self.screen {
-            Some(Screen::Actions | Screen::Output) => {
+            Some(Screen::Actions | Screen::Output | Screen::RexPrompt) => {
                 self.screen = Some(Screen::Search);
                 EscapeResult::Back
             }

@@ -207,6 +207,14 @@ fn run(args: Args) -> Result<()> {
         )?),
         config.providers.shell.clone(),
     )?;
+    let rex_handle = if config.extensions.rex.enabled {
+        let provider = launcher_agent::rex::RexProvider::new(&config, dirs::home_dir());
+        let handle = provider.handle();
+        registry.register(Arc::new(provider), handle.settings().provider_config())?;
+        Some(handle)
+    } else {
+        None
+    };
     let clipboard = if config.providers.clipboard.enabled {
         let provider = Arc::new(
             launcher_agent::providers::clipboard::ClipboardProvider::new(
@@ -278,6 +286,8 @@ fn run(args: Args) -> Result<()> {
                 width: config.launcher.width,
                 max_results: config.launcher.max_results,
                 show_icons: true,
+                rex: rex_handle,
+                keybinds: config.keybinds.clone(),
                 web: launcher_agent::ui::WebPreviewOptions {
                     inline: config.web.inline_preview,
                     prewarm: config.web.prewarm,
