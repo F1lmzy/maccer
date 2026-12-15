@@ -5,6 +5,7 @@ use crate::providers::web::{WebEngine, WebProvider};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -22,6 +23,210 @@ pub struct Config {
     pub clipboard: ClipboardConfig,
     pub currency: CurrencyConfig,
     pub service: ServiceConfig,
+    pub extensions: ExtensionsConfig,
+    pub search: SearchConfig,
+    pub keybinds: KeybindsConfig,
+    pub appearance: AppearanceConfig,
+    pub commands: CommandsConfig,
+}
+
+/// Optional launcher extensions. Rex agent rows are opt-in; self-modify
+/// settings are independent so the self-modify start path can resolve its own
+/// CLI even while the row extension is off.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ExtensionsConfig {
+    pub rex: RexExtensionConfig,
+    pub raymarch: SelfModifyConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct RexExtensionConfig {
+    pub enabled: bool,
+    pub agents: Vec<String>,
+    pub cli: String,
+    pub refresh: f64,
+    pub starting_refresh: f64,
+    pub in_root: bool,
+    pub colors: bool,
+}
+
+impl Default for RexExtensionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            agents: [
+                "claude",
+                "codex",
+                "gemini",
+                "opencode",
+                "aider",
+                "amp",
+                "cursor-agent",
+                "goose",
+                "crush",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            cli: String::new(),
+            refresh: 2.0,
+            starting_refresh: 0.4,
+            in_root: true,
+            colors: true,
+        }
+    }
+}
+
+impl RexExtensionConfig {
+    /// Agent names used by the foreground-program fallback, lowercased.
+    pub fn known_agents(&self) -> Vec<String> {
+        self.agents.iter().map(|name| name.to_lowercase()).collect()
+    }
+
+    /// Seconds between list fetches while agents are visible.
+    pub fn clamped_refresh(&self) -> f64 {
+        if self.refresh.is_finite() {
+            self.refresh.max(0.5)
+        } else {
+            2.0
+        }
+    }
+
+    /// Seconds between fetches while a pending self-modify agent is unconfirmed.
+    pub fn clamped_starting_refresh(&self) -> f64 {
+        if self.starting_refresh.is_finite() {
+            self.starting_refresh.max(0.1)
+        } else {
+            0.4
+        }
+    }
+}
+
+/// `[extensions.raymarch]` self-modify launch settings.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct SelfModifyConfig {
+    pub self_modify_rex: String,
+    pub self_modify_command: String,
+    pub self_modify_model: String,
+    pub self_modify_effort: String,
+    pub self_modify_permission_mode: String,
+    pub self_modify_dir: String,
+    pub self_modify_notify: bool,
+    pub self_modify_notify_opens_agent: bool,
+    pub self_modify_mute: bool,
+    pub self_modify_context: String,
+}
+
+impl Default for SelfModifyConfig {
+    fn default() -> Self {
+        Self {
+            self_modify_rex: String::new(),
+            self_modify_command: "claude".into(),
+            self_modify_model: String::new(),
+            self_modify_effort: String::new(),
+            self_modify_permission_mode: String::new(),
+            self_modify_dir: String::new(),
+            self_modify_notify: true,
+            self_modify_notify_opens_agent: true,
+            self_modify_mute: false,
+            self_modify_context: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct SearchConfig {
+    /// With text typed, agent rows follow apps, settings, commands and files.
+    pub agents_last: bool,
+    /// Right-meta folder shortening limit; zero disables shortening.
+    pub agent_folder: usize,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            agents_last: true,
+            agent_folder: 12,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct KeybindsConfig {
+    pub toggle_agents: Vec<String>,
+    pub open_in_app: Vec<String>,
+    pub close_agent: Vec<String>,
+    pub scroll_up: Vec<String>,
+    pub scroll_down: Vec<String>,
+}
+
+impl Default for KeybindsConfig {
+    fn default() -> Self {
+        Self {
+            toggle_agents: vec!["ctrl+a".into()],
+            open_in_app: vec!["cmd+return".into()],
+            close_agent: vec!["cmd+w".into()],
+            scroll_up: Vec::new(),
+            scroll_down: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    pub working: String,
+    pub self_modify: String,
+    pub finished_agent: String,
+    pub blocked_agent: String,
+    pub terminal_fit: bool,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            working: "#dbbc7f".into(),
+            self_modify: "#d699b6".into(),
+            finished_agent: "#7fbbb3".into(),
+            blocked_agent: "#e67e80".into(),
+            terminal_fit: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CommandsConfig {
+    pub symbols: BTreeMap<String, String>,
+}
+
+impl Default for CommandsConfig {
+    fn default() -> Self {
+        let mut symbols = BTreeMap::new();
+        symbols.insert("rex:agents".into(), "sparkles".into());
+        Self { symbols }
+    }
+}
+
+impl<'de> Deserialize<'de> for CommandsConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Raw {
+            symbols: BTreeMap<String, String>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let mut symbols = CommandsConfig::default().symbols;
+        symbols.extend(raw.symbols);
+        Ok(Self { symbols })
+    }
 }
 
 /// Currency rates behind the calculator's conversions. The table is cached on
@@ -731,6 +936,107 @@ mod tests {
         assert!(example.apps.watch);
         assert!(example.apps.paths.is_empty());
         example.validate().unwrap();
+    }
+
+    #[test]
+    fn rex_extension_defaults_merge_partial_tables_and_clamp_intervals() {
+        let defaults = Config::default();
+        assert!(!defaults.extensions.rex.enabled);
+        assert_eq!(
+            defaults.extensions.rex.agents,
+            [
+                "claude",
+                "codex",
+                "gemini",
+                "opencode",
+                "aider",
+                "amp",
+                "cursor-agent",
+                "goose",
+                "crush"
+            ]
+        );
+        assert_eq!(defaults.extensions.rex.cli, "");
+        assert_eq!(defaults.extensions.rex.refresh, 2.0);
+        assert_eq!(defaults.extensions.rex.starting_refresh, 0.4);
+        assert!(defaults.extensions.rex.in_root);
+        assert!(defaults.extensions.rex.colors);
+        assert_eq!(defaults.extensions.rex.clamped_refresh(), 2.0);
+        assert_eq!(defaults.extensions.rex.clamped_starting_refresh(), 0.4);
+
+        let partial: Config = toml::from_str(
+            "[extensions.rex]\nenabled = true\nagents = ['Claude', 'Codex']\nrefresh = 0.1\nstarting_refresh = 0.01\n",
+        )
+        .unwrap();
+        assert!(partial.extensions.rex.enabled);
+        assert_eq!(partial.extensions.rex.known_agents(), ["claude", "codex"]);
+        assert_eq!(partial.extensions.rex.clamped_refresh(), 0.5);
+        assert_eq!(partial.extensions.rex.clamped_starting_refresh(), 0.1);
+        assert!(partial.extensions.rex.in_root);
+        assert!(partial.extensions.rex.colors);
+        assert!(toml::from_str::<Config>("[extensions.rex]\nenabled = 'yes'\n").is_err());
+        assert!(toml::from_str::<Config>("[extensions.rex]\nagents = 'claude'\n").is_err());
+
+        let off: Config = toml::from_str(
+            "[extensions.rex]\nin_root = false\ncolors = false\n[extensions.raymarch]\nself_modify_command = 'codex'\nself_modify_mute = true\n",
+        )
+        .unwrap();
+        assert!(!off.extensions.rex.in_root);
+        assert!(!off.extensions.rex.colors);
+        assert_eq!(off.extensions.raymarch.self_modify_command, "codex");
+        assert!(off.extensions.raymarch.self_modify_mute);
+        assert!(off.extensions.raymarch.self_modify_notify);
+        assert!(off.extensions.raymarch.self_modify_notify_opens_agent);
+    }
+
+    #[test]
+    fn search_keybind_appearance_and_command_defaults_parse() {
+        let defaults = Config::default();
+        assert!(defaults.search.agents_last);
+        assert_eq!(defaults.search.agent_folder, 12);
+        assert_eq!(defaults.keybinds.toggle_agents, ["ctrl+a"]);
+        assert_eq!(defaults.keybinds.open_in_app, ["cmd+return"]);
+        assert_eq!(defaults.keybinds.close_agent, ["cmd+w"]);
+        assert_eq!(defaults.appearance.working, "#dbbc7f");
+        assert_eq!(defaults.appearance.self_modify, "#d699b6");
+        assert_eq!(defaults.appearance.finished_agent, "#7fbbb3");
+        assert_eq!(defaults.appearance.blocked_agent, "#e67e80");
+        assert_eq!(
+            defaults
+                .commands
+                .symbols
+                .get("rex:agents")
+                .map(String::as_str),
+            Some("sparkles")
+        );
+
+        let parsed: Config = toml::from_str(
+            "[search]\nagents_last = false\nagent_folder = 0\n[keybinds]\ntoggle_agents = ['alt+a']\n[appearance]\nworking = '#ffffff'\n[commands.symbols]\n'other:cmd' = 'star'\n",
+        )
+        .unwrap();
+        assert!(!parsed.search.agents_last);
+        assert_eq!(parsed.search.agent_folder, 0);
+        assert_eq!(parsed.keybinds.toggle_agents, ["alt+a"]);
+        assert!(
+            parsed
+                .keybinds
+                .open_in_app
+                .contains(&"cmd+return".to_owned())
+        );
+        assert_eq!(parsed.appearance.working, "#ffffff");
+        assert_eq!(parsed.appearance.self_modify, "#d699b6");
+        assert_eq!(
+            parsed.commands.symbols.get("other:cmd").map(String::as_str),
+            Some("star")
+        );
+        assert_eq!(
+            parsed
+                .commands
+                .symbols
+                .get("rex:agents")
+                .map(String::as_str),
+            Some("sparkles")
+        );
     }
 
     #[test]
