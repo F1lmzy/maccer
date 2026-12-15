@@ -62,11 +62,8 @@ impl HistoryStore {
         let mut unique = std::collections::HashSet::new();
         let keys: Vec<(&str, &str)> = items
             .iter()
-            .filter_map(|item| {
-                unique
-                    .insert((item.provider.0.as_str(), item.id.0.as_str()))
-                    .then(|| (item.provider.0.as_str(), item.id.0.as_str()))
-            })
+            .filter(|item| unique.insert((item.provider.0.as_str(), item.id.0.as_str())))
+            .map(|item| (item.provider.0.as_str(), item.id.0.as_str()))
             .collect();
         let mut result = HashMap::new();
         // Large file indexes can exceed SQLite's parameter limit. Each identity
@@ -79,9 +76,7 @@ impl HistoryStore {
             let sql = format!(
                 "SELECT provider, item, COUNT(*), MAX(timestamp) FROM usage_events WHERE (provider, item) IN ({pairs}) GROUP BY provider, item"
             );
-            let params = keys
-                .iter()
-                .flat_map(|(provider, item)| [*provider, *item]);
+            let params = keys.iter().flat_map(|(provider, item)| [*provider, *item]);
             let mut statement = connection.prepare_cached(&sql)?;
             let rows = statement.query_map(rusqlite::params_from_iter(params), |row| {
                 Ok((

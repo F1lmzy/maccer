@@ -339,16 +339,11 @@ impl ProviderPool {
             workers.push(
                 std::thread::Builder::new()
                     .name("maccer-provider".into())
-                    .spawn(move || loop {
-                        match queue.recv_blocking() {
-                            Ok(job) => {
-                                // Provider panics are already contained inside the job;
-                                // this guard only keeps the worker itself alive.
-                                let _ = std::panic::catch_unwind(
-                                    std::panic::AssertUnwindSafe(job),
-                                );
-                            }
-                            Err(async_channel::RecvError) => break,
+                    .spawn(move || {
+                        while let Ok(job) = queue.recv_blocking() {
+                            // Provider panics are already contained inside the job;
+                            // this guard only keeps the worker itself alive.
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                         }
                     })
                     .expect("spawning provider worker"),

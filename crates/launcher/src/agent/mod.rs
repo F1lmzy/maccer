@@ -1773,7 +1773,9 @@ mod tests {
         let first = poll_until(agent, |event| {
             event["type"] == "results"
                 && event["request"] == 1
-                && event["items"].as_array().is_some_and(|items| !items.is_empty())
+                && event["items"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
         });
         assert_eq!(first["items"][0]["iconSource"], "");
         let icon_event = poll_until(agent, |event| {
@@ -1803,7 +1805,9 @@ mod tests {
         let warm = poll_until(agent, |event| {
             event["type"] == "results"
                 && event["request"] == 3
-                && event["items"].as_array().is_some_and(|items| !items.is_empty())
+                && event["items"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
         });
         assert_eq!(warm["items"][0]["iconSource"], source);
         unsafe { maccer_agent_destroy(agent) };
@@ -1941,7 +1945,9 @@ mod tests {
         // legitimately be empty while the application provider runs.
         let results = poll_until(agent, |event| {
             event["type"] == "results"
-                && event["items"].as_array().is_some_and(|items| !items.is_empty())
+                && event["items"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
         });
         assert_eq!(results["request"], 41);
         assert_eq!(results["items"][0]["title"], "Safari");
@@ -1967,7 +1973,9 @@ mod tests {
         let result = poll_until(agent, |event| {
             event["type"] == "results"
                 && event["request"] == 1
-                && event["items"].as_array().is_some_and(|items| !items.is_empty())
+                && event["items"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
         });
         assert_eq!(result["items"][0]["id"], "safari");
 
@@ -2005,7 +2013,9 @@ mod tests {
         assert!(unsafe { maccer_agent_send(agent, search.as_ptr()) }.is_null());
         let results = poll_until(agent, |event| {
             event["type"] == "results"
-                && event["items"].as_array().is_some_and(|items| !items.is_empty())
+                && event["items"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
         });
         let fixture = results["items"]
             .as_array()

@@ -14,12 +14,11 @@ use std::{
 };
 
 use launcher_agent::core::{
-    ActionId, CancellationToken, HistoryStore, Item, ItemId, Provider, ProviderConfig,
-    ProviderId, ProviderRegistry, SearchContext, SearchQuery, SearchCoordinator, UsageEvent,
-    UsageStats,
+    ActionId, CancellationToken, HistoryStore, Item, ItemId, Provider, ProviderConfig, ProviderId,
+    ProviderRegistry, SearchContext, SearchCoordinator, SearchQuery, UsageEvent, UsageStats,
 };
-use launcher_agent::macos::{Application, Platform};
 use launcher_agent::macos::spotlight::FileSearch;
+use launcher_agent::macos::{Application, Platform};
 use launcher_agent::providers::apps::ApplicationProvider;
 use launcher_agent::providers::calculator::CalculatorProvider;
 use launcher_agent::providers::files::FileProvider;
@@ -125,8 +124,7 @@ fn reference_order(
                     let age_days = now.saturating_sub(timestamp).max(0) as f64 / 86_400.0;
                     1.0 / (1.0 + age_days / 30.0)
                 });
-            let exact =
-                !exact_query.is_empty() && item.title.trim().to_lowercase() == exact_query;
+            let exact = !exact_query.is_empty() && item.title.trim().to_lowercase() == exact_query;
             (
                 exact,
                 score + f64::from(priority) + (uses as f64).ln_1p() + recency,
@@ -177,10 +175,14 @@ fn mixed_query_matches_the_documented_ranking_formula() {
 
     let coordinator = SearchCoordinator::new(Arc::new(registry), history.clone(), 50);
     let session = coordinator.start("notes".into());
-    let mut final_items;
+    let final_items;
     loop {
         let update = session.receiver.recv_blocking().unwrap();
-        assert!(update.errors.is_empty(), "provider errors: {:?}", update.errors);
+        assert!(
+            update.errors.is_empty(),
+            "provider errors: {:?}",
+            update.errors
+        );
         if update.complete {
             final_items = update.items;
             break;
@@ -204,7 +206,10 @@ fn mixed_query_matches_the_documented_ranking_formula() {
 
     let got: Vec<String> = final_items.iter().map(|item| item.id.0.clone()).collect();
     assert_eq!(got, expected);
-    assert_eq!(got[0], "apps:com.test.notes", "exact name must outrank usage");
+    assert_eq!(
+        got[0], "apps:com.test.notes",
+        "exact name must outrank usage"
+    );
 }
 
 /// Pre-ranked files in registration order; scores descend with position.
@@ -256,7 +261,14 @@ fn scoped_file_query_keeps_index_order_plus_history_and_truncates() {
     let history = Arc::new(HistoryStore::in_memory().unwrap());
     // Heavy recent usage on a mid-table file must lift it above every
     // index-only score, while the rest keeps descending index order.
-    record(&history, "files", &format!("file:{}", paths[10].display()), 20, 0).unwrap();
+    record(
+        &history,
+        "files",
+        &format!("file:{}", paths[10].display()),
+        20,
+        0,
+    )
+    .unwrap();
 
     let mut registry = ProviderRegistry::new();
     let index_paths = paths.clone();
@@ -274,13 +286,21 @@ fn scoped_file_query_keeps_index_order_plus_history_and_truncates() {
             config(Some("/"), 80, false, 50),
         )
         .unwrap();
-    let coordinator = SearchCoordinator::new(Arc::new(registry), Arc::new(HistoryStore::in_memory().unwrap()), 50);
+    let coordinator = SearchCoordinator::new(
+        Arc::new(registry),
+        Arc::new(HistoryStore::in_memory().unwrap()),
+        50,
+    );
 
     let session = coordinator.start("/ report".into());
-    let mut final_items;
+    let final_items;
     loop {
         let update = session.receiver.recv_blocking().unwrap();
-        assert!(update.errors.is_empty(), "provider errors: {:?}", update.errors);
+        assert!(
+            update.errors.is_empty(),
+            "provider errors: {:?}",
+            update.errors
+        );
         if update.complete {
             final_items = update.items;
             break;
@@ -293,7 +313,10 @@ fn scoped_file_query_keeps_index_order_plus_history_and_truncates() {
         format!("file:{}", paths[10].display()),
         "history must lift a favorite above index-only scores"
     );
-    let rest: Vec<String> = final_items[1..].iter().map(|item| item.id.0.clone()).collect();
+    let rest: Vec<String> = final_items[1..]
+        .iter()
+        .map(|item| item.id.0.clone())
+        .collect();
     let expected: Vec<_> = (0..50)
         .filter(|position| *position != 10)
         .map(|position| format!("file:{}", paths[position].display()))

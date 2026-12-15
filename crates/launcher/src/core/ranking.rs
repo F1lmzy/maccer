@@ -16,7 +16,8 @@ pub(crate) fn rank(
     // 0 without touching a matcher; the slab and the parse are skipped. A
     // batch of purely pre-ranked items needs neither either.
     let needs_pattern = !query.trim().is_empty();
-    let pattern = needs_pattern.then(|| Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart));
+    let pattern =
+        needs_pattern.then(|| Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart));
     let mut matcher_storage: Option<Matcher> = None;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -88,9 +89,7 @@ pub(crate) fn rank(
     let mut frontier = 0;
     let mut scan = 0;
     while scan < items.len() {
-        if !exact_query.is_empty()
-            && items[scan].title.trim().to_lowercase() == exact_query
-        {
+        if !exact_query.is_empty() && items[scan].title.trim().to_lowercase() == exact_query {
             items[frontier..=scan].rotate_right(1);
             frontier += 1;
         }

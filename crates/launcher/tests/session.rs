@@ -224,12 +224,7 @@ fn long_lived_sessions_keep_accepting_new_operations() {
     // the oldest entry, never refuse the activation.
     for index in 0..70 {
         let params = json!({"viewId":view["viewId"],"revision":view["revision"],"actionRef":action,"operationId":format!("op-{index}")});
-        call(
-            &mut s,
-            &(index + 3).to_string(),
-            "actions.invoke",
-            params,
-        );
+        call(&mut s, &(index + 3).to_string(), "actions.invoke", params);
     }
     // The most recent operation still replays for a retry.
     let retry = json!({"viewId":view["viewId"],"revision":view["revision"],"actionRef":action,"operationId":"op-69"});

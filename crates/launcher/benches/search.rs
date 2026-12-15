@@ -16,8 +16,8 @@ use launcher_agent::core::{
     ActionId, CancellationToken, HistoryStore, ItemId, Provider, ProviderConfig, ProviderId,
     ProviderRegistry, SearchContext, SearchCoordinator, SearchQuery, UsageEvent,
 };
-use launcher_agent::macos::{Application, Platform};
 use launcher_agent::macos::spotlight::FileSearch;
+use launcher_agent::macos::{Application, Platform};
 use launcher_agent::providers::apps::ApplicationProvider;
 use launcher_agent::providers::calculator::CalculatorProvider;
 use launcher_agent::providers::files::FileProvider;
@@ -307,9 +307,13 @@ fn apps_files_calculator_registry(
     registry
         .register(
             Arc::new(
-                FileProvider::new(Arc::new(FakeIndex::new(files)), platform, PathBuf::from(HOME))
-                    .with_roots(vec![PathBuf::from(HOME)])
-                    .with_history(history.clone()),
+                FileProvider::new(
+                    Arc::new(FakeIndex::new(files)),
+                    platform,
+                    PathBuf::from(HOME),
+                )
+                .with_roots(vec![PathBuf::from(HOME)])
+                .with_history(history.clone()),
             ),
             config(Some("/"), 80, false, 50),
         )
@@ -415,9 +419,13 @@ fn bench_files_scope(c: &mut Criterion) {
     registry
         .register(
             Arc::new(
-                FileProvider::new(Arc::new(FakeIndex::new(files)), platform, PathBuf::from(HOME))
-                    .with_roots(vec![PathBuf::from(HOME)])
-                    .with_history(history.clone()),
+                FileProvider::new(
+                    Arc::new(FakeIndex::new(files)),
+                    platform,
+                    PathBuf::from(HOME),
+                )
+                .with_roots(vec![PathBuf::from(HOME)])
+                .with_history(history.clone()),
             ),
             config(Some("/"), 80, false, 50),
         )
