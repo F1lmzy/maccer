@@ -676,7 +676,9 @@ impl ServiceBackend {
                     .insert((provider.clone(), id.clone()), card);
             }
             let icon = Some(IconDescriptor::Text(fallback));
-            let payload = web_link_payload(row.get("data")).unwrap_or(Value::Null);
+            let payload = web_link_payload(row.get("data"))
+                .or_else(|| rex_agent_payload(row.get("data")))
+                .unwrap_or(Value::Null);
             items.push(Item {
                 id: ItemId(id),
                 provider: ProviderId(provider),
@@ -737,6 +739,53 @@ fn theme_card_view(data: &Value) -> Option<ThemeCardView> {
 
 /// Copies a service-published web link into the frontend's private item
 /// payload. Only absolute HTTP(S) URLs of a bounded length survive.
+/// Validate the provider-projected `rexAgent` domain record and turn it into
+/// the private item payload the message prompt uses. Bounds mirror the public
+/// contract so a malformed service record cannot inject oversized fields.
+fn rex_agent_payload(data: Option<&Value>) -> Option<Value> {
+    const MAX_FIELD_BYTES: usize = 4096;
+    let data = data?;
+    if data.get("type").and_then(Value::as_str) != Some("rexAgent")
+        || data.get("schemaVersion").and_then(Value::as_u64) != Some(1)
+    {
+        return None;
+    }
+    let agent = data.get("agent")?;
+    let terminal = agent.get("terminal")?;
+    let required = |object: &Value, key: &str| -> Option<String> {
+        let value = object.get(key)?.as_str()?;
+        (value.len() <= MAX_FIELD_BYTES && !value.contains('\0')).then(|| value.to_owned())
+    };
+    let optional = |key: &str, fallback: &str| -> String {
+        agent
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| value.len() <= MAX_FIELD_BYTES && !value.contains('\0'))
+            .unwrap_or(fallback)
+            .to_owned()
+    };
+    let flag = |key: &str| agent.get(key).and_then(Value::as_bool).unwrap_or(false);
+    Some(serde_json::json!({
+        "kind": "agent",
+        "terminal": {
+            "sessionId": required(terminal, "sessionId")?,
+            "sessionLabel": required(terminal, "sessionLabel")?,
+            "windowId": required(terminal, "windowId")?,
+            "windowLabel": required(terminal, "windowLabel")?,
+            "blockId": required(terminal, "blockId")?,
+        },
+        "app": optional("app", "agent"),
+        "place": optional("place", ""),
+        "status": optional("status", ""),
+        "symbol": optional("symbol", "ellipsis.circle"),
+        "dirShort": optional("dirShort", ""),
+        "working": flag("working"),
+        "blocked": flag("blocked"),
+        "selfModify": flag("selfModify"),
+        "finishedAgent": flag("finishedAgent"),
+    }))
+}
+
 fn web_link_payload(data: Option<&Value>) -> Option<Value> {
     let data = data?;
     if data.get("type").and_then(Value::as_str) != Some("webLink") {
@@ -842,6 +891,87 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(items[0].payload["url"], "https://doc.rust-lang.org/std/");
+    }
+
+    #[test]
+    fn rex_agent_data_becomes_a_private_payload_for_the_message_prompt() {
+        let mut backend = ServiceBackend::connect(
+            &std::env::temp_dir().join(format!("missing-gpui-rex-{}.sock", std::process::id())),
+        )
+        .unwrap();
+        let (_, items) = backend
+            .apply_results(&json!({
+                "request":12,
+                "route":{"type":"provider","providerId":"rex"},
+                "items":[{
+                    "id":"rex:agent:block:1",
+                    "provider":"rex",
+                    "title":"Fix tests",
+                    "subtitle":"claude",
+                    "detailsAvailable":true,
+                    "actions":[{"id":"show","title":"Show in Rex"}],
+                    "data":{
+                        "type":"rexAgent",
+                        "schemaVersion":1,
+                        "agent":{
+                            "terminal":{
+                                "sessionId":"session:1",
+                                "sessionLabel":"work",
+                                "windowId":"window:1",
+                                "windowLabel":"Rex",
+                                "blockId":"block:1"
+                            },
+                            "app":"claude",
+                            "place":"work",
+                            "status":"working",
+                            "symbol":"ellipsis.circle",
+                            "dirShort":"~/code",
+                            "working":true,
+                            "blocked":false,
+                            "selfModify":false,
+                            "finishedAgent":false
+                        }
+                    }
+                }]
+            }))
+            .unwrap();
+        let payload = &items[0].payload;
+        assert_eq!(payload["kind"], "agent");
+        assert_eq!(payload["terminal"]["sessionId"], "session:1");
+        assert_eq!(payload["terminal"]["blockId"], "block:1");
+        assert_eq!(payload["app"], "claude");
+        assert_eq!(payload["place"], "work");
+        assert_eq!(payload["status"], "working");
+        assert_eq!(payload["working"], true);
+    }
+
+    #[test]
+    fn rex_agent_data_rejects_future_schema_and_missing_terminal() {
+        let mut backend = ServiceBackend::connect(
+            &std::env::temp_dir().join(format!("missing-gpui-rex-bad-{}.sock", std::process::id())),
+        )
+        .unwrap();
+        let (_, items) = backend
+            .apply_results(&json!({
+                "request":13,
+                "route":{"type":"provider","providerId":"rex"},
+                "items":[{
+                    "id":"rex:agent:block:2",
+                    "provider":"rex",
+                    "title":"Agent",
+                    "actions":[],
+                    "data":{"type":"rexAgent","schemaVersion":2,"agent":{}}
+                },{
+                    "id":"rex:agent:block:3",
+                    "provider":"rex",
+                    "title":"Agent",
+                    "actions":[],
+                    "data":{"type":"rexAgent","schemaVersion":1,"agent":{}}
+                }]
+            }))
+            .unwrap();
+        assert_eq!(items[0].payload, Value::Null);
+        assert_eq!(items[1].payload, Value::Null);
     }
 
     #[test]

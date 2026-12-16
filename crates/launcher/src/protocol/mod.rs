@@ -1012,6 +1012,34 @@ pub struct ThemeCard {
     #[serde(default)]
     pub applied: bool,
 }
+/// One Rex terminal pane carried with an agent row so a frontend can open
+/// the live message prompt and read the terminal through the same Rex CLI.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexAgentTerminal {
+    pub session_id: String,
+    pub session_label: String,
+    pub window_id: String,
+    pub window_label: String,
+    pub block_id: String,
+}
+
+/// Provider-projected display and prompt facts for one Rex agent row.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RexAgentData {
+    pub terminal: RexAgentTerminal,
+    pub app: String,
+    pub place: String,
+    pub status: String,
+    pub symbol: String,
+    pub dir_short: String,
+    pub working: bool,
+    pub blocked: bool,
+    pub self_modify: bool,
+    pub finished_agent: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum DomainData {
     Application {
@@ -1039,6 +1067,11 @@ pub enum DomainData {
     /// A browser destination a frontend may render itself. The URL is already
     /// provider-validated; frontends must still reject non-HTTP schemes.
     WebLink { schema_version: u16, url: String },
+    /// A Rex agent row with the terminal identity the message prompt needs.
+    RexAgent {
+        schema_version: u16,
+        agent: RexAgentData,
+    },
     Unknown {
         kind: String,
         schema_version: Option<u16>,
@@ -1086,6 +1119,12 @@ impl Serialize for DomainData {
             } => {
                 serde_json::json!({"type":"webLink","schemaVersion":schema_version,"url":url})
             }
+            Self::RexAgent {
+                schema_version,
+                agent,
+            } => {
+                serde_json::json!({"type":"rexAgent","schemaVersion":schema_version,"agent":agent})
+            }
             Self::Unknown {
                 kind,
                 schema_version,
@@ -1106,7 +1145,12 @@ impl<'de> Deserialize<'de> for DomainData {
             .ok_or_else(|| serde::de::Error::custom("domain data requires a string type"))?;
         let known = matches!(
             kind,
-            "application" | "themeSummary" | "wallpaperSummary" | "calculation" | "webLink"
+            "application"
+                | "themeSummary"
+                | "wallpaperSummary"
+                | "calculation"
+                | "webLink"
+                | "rexAgent"
         );
         if known
             && value
@@ -1122,11 +1166,10 @@ impl<'de> Deserialize<'de> for DomainData {
             });
         }
         match kind {
-            "application" | "themeSummary" | "wallpaperSummary" | "calculation" | "webLink" => {
-                serde_json::from_value::<KnownDomainData>(value)
-                    .map(Into::into)
-                    .map_err(serde::de::Error::custom)
-            }
+            "application" | "themeSummary" | "wallpaperSummary" | "calculation" | "webLink"
+            | "rexAgent" => serde_json::from_value::<KnownDomainData>(value)
+                .map(Into::into)
+                .map_err(serde::de::Error::custom),
             _ => Ok(Self::Unknown {
                 kind: kind.to_owned(),
                 schema_version: value
@@ -1172,6 +1215,10 @@ enum KnownDomainData {
     WebLink {
         schema_version: u16,
         url: String,
+    },
+    RexAgent {
+        schema_version: u16,
+        agent: RexAgentData,
     },
 }
 impl From<KnownDomainData> for DomainData {
@@ -1221,6 +1268,13 @@ impl From<KnownDomainData> for DomainData {
             } => Self::WebLink {
                 schema_version,
                 url,
+            },
+            KnownDomainData::RexAgent {
+                schema_version,
+                agent,
+            } => Self::RexAgent {
+                schema_version,
+                agent,
             },
         }
     }
@@ -1606,6 +1660,57 @@ mod tests {
             } if kind == "webLink"
         ));
     }
+    #[test]
+    fn rex_agent_domain_data_round_trips_and_bounds_future_versions() {
+        let data = DomainData::RexAgent {
+            schema_version: 1,
+            agent: RexAgentData {
+                terminal: RexAgentTerminal {
+                    session_id: "session:1".into(),
+                    session_label: "work".into(),
+                    window_id: "window:1".into(),
+                    window_label: "Rex".into(),
+                    block_id: "block:1".into(),
+                },
+                app: "claude".into(),
+                place: "work".into(),
+                status: "working".into(),
+                symbol: "ellipsis.circle".into(),
+                dir_short: "~/src".into(),
+                working: true,
+                blocked: false,
+                self_modify: false,
+                finished_agent: false,
+            },
+        };
+        let wire = serde_json::to_value(&data).unwrap();
+        assert_eq!(wire["type"], "rexAgent");
+        assert_eq!(wire["schemaVersion"], 1);
+        assert_eq!(wire["agent"]["terminal"]["sessionId"], "session:1");
+        assert_eq!(wire["agent"]["dirShort"], "~/src");
+        let decoded: DomainData = serde_json::from_value(wire).unwrap();
+        let DomainData::RexAgent {
+            schema_version,
+            agent,
+        } = decoded
+        else {
+            panic!("expected rexAgent");
+        };
+        assert_eq!(schema_version, 1);
+        assert_eq!(agent.terminal.block_id, "block:1");
+        assert_eq!(agent.app, "claude");
+        assert!(agent.working);
+        let future: DomainData =
+            serde_json::from_str(r#"{"type":"rexAgent","schemaVersion":2,"agent":{}}"#).unwrap();
+        assert!(matches!(
+            future,
+            DomainData::Unknown {
+                ref kind,
+                schema_version: Some(2)
+            } if kind == "rexAgent"
+        ));
+    }
+
     #[test]
     fn schema_is_valid_json_and_lists_the_negotiated_methods() {
         let schema: Value =

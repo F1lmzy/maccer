@@ -552,6 +552,47 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "rexAgent"
+            },
+            "schemaVersion": {
+              "const": 1
+            },
+            "agent": {
+              "type": "object",
+              "properties": {
+                "terminal": {
+                  "type": "object",
+                  "properties": {
+                    "sessionId": {"type": "string", "maxLength": 4096},
+                    "sessionLabel": {"type": "string", "maxLength": 4096},
+                    "windowId": {"type": "string", "maxLength": 4096},
+                    "windowLabel": {"type": "string", "maxLength": 4096},
+                    "blockId": {"type": "string", "maxLength": 4096}
+                  },
+                  "required": ["sessionId", "sessionLabel", "windowId", "windowLabel", "blockId"],
+                  "additionalProperties": false
+                },
+                "app": {"type": "string", "maxLength": 4096},
+                "place": {"type": "string", "maxLength": 4096},
+                "status": {"type": "string", "maxLength": 4096},
+                "symbol": {"type": "string", "maxLength": 4096},
+                "dirShort": {"type": "string", "maxLength": 4096},
+                "working": {"type": "boolean"},
+                "blocked": {"type": "boolean"},
+                "selfModify": {"type": "boolean"},
+                "finishedAgent": {"type": "boolean"}
+              },
+              "required": ["terminal", "app", "place", "status", "symbol", "dirShort", "working", "blocked", "selfModify", "finishedAgent"],
+              "additionalProperties": true
+            }
+          },
+          "required": ["type", "schemaVersion", "agent"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "calculation"
             },
             "schemaVersion": {
