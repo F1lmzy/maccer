@@ -77,6 +77,15 @@ impl ServicePreview {
             .map(|block| {
                 let base = div().mb(px(8.));
                 match block {
+                    ServicePreviewBlock::Text { text, .. } if self.provider == "rex" => base
+                        .font_family("Menlo")
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(theme.foreground)
+                        .child(crate::ui::terminal_view::styled_terminal(
+                            text, true, theme, 12., 16.,
+                        ))
+                        .into_any_element(),
                     ServicePreviewBlock::Text { text, .. } => base
                         .text_size(px(13.))
                         .line_height(px(17.))

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Condvar, Mutex, RwLock,
+        Arc, Condvar, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -229,6 +229,10 @@ struct RexData {
 struct RexInner {
     settings: RexSettings,
     fixed_client: Option<RexClient>,
+    /// Resolution runs probes and a bundle lookup; the prompt reads every
+    /// second, so resolve once per handle for the main and self-modify CLIs.
+    cli: OnceLock<Option<PathBuf>>,
+    self_modify_cli: OnceLock<Option<PathBuf>>,
     data: RwLock<RexData>,
     fetching: AtomicBool,
     poll_started: AtomicBool,
@@ -273,6 +277,8 @@ impl RexHandle {
             inner: Arc::new(RexInner {
                 settings,
                 fixed_client,
+                cli: OnceLock::new(),
+                self_modify_cli: OnceLock::new(),
                 data: RwLock::new(RexData {
                     status: RexListStatus::Loading,
                     agents: Vec::new(),
@@ -342,7 +348,12 @@ impl RexHandle {
         if let Some(client) = &self.inner.fixed_client {
             return Some(client.clone());
         }
-        let cli = find_cli(&self.inner.settings.cli_setting)?;
+        let cli = self
+            .inner
+            .cli
+            .get_or_init(|| find_cli(&self.inner.settings.cli_setting))
+            .as_ref()?
+            .clone();
         Some(
             RexClient::new(cli, self.inner.settings.known.clone())
                 .with_home(self.inner.settings.home.clone()),
@@ -355,7 +366,12 @@ impl RexHandle {
         if let Some(client) = &self.inner.fixed_client {
             return Some(client.clone());
         }
-        let cli = find_cli(&self.inner.settings.self_modify.self_modify_rex)?;
+        let cli = self
+            .inner
+            .self_modify_cli
+            .get_or_init(|| find_cli(&self.inner.settings.self_modify.self_modify_rex))
+            .as_ref()?
+            .clone();
         Some(
             RexClient::new(cli, self.inner.settings.known.clone())
                 .with_home(self.inner.settings.home.clone()),

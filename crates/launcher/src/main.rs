@@ -434,6 +434,24 @@ fn run_service_frontend(socket: PathBuf, show_on_start: bool, check: bool) -> Re
             return Ok(());
         }
     };
+    // UI preferences (keybinds, appearance, Rex prompt) belong to the
+    // frontend even in service mode. Reading the default config is read-only;
+    // providers and mutations still live in the backend.
+    let frontend_config = match config_path(None) {
+        Ok(path) if path.is_file() => match Config::load(&path) {
+            Ok(config) => config,
+            Err(error) => {
+                tracing::warn!(%error, "ignoring invalid frontend config");
+                Config::default()
+            }
+        },
+        _ => Config::default(),
+    };
+    let rex_handle = frontend_config.extensions.rex.enabled.then(|| {
+        let settings =
+            launcher_agent::rex::RexSettings::from_config(&frontend_config, dirs::home_dir());
+        launcher_agent::rex::RexHandle::new(settings, None)
+    });
     Application::new().run(move |cx| {
         if let Err(error) = configure_accessory_app() {
             fail_startup(cx, error.context("setting frontend activation policy"));
@@ -450,8 +468,10 @@ fn run_service_frontend(socket: PathBuf, show_on_start: bool, check: bool) -> Re
         let window = match launcher_agent::ui::open_service_launcher(
             &socket,
             launcher_agent::ui::LauncherOptions {
-                width: 750.,
-                max_results: 50,
+                width: frontend_config.launcher.width,
+                max_results: frontend_config.launcher.max_results,
+                rex: rex_handle.clone(),
+                keybinds: frontend_config.keybinds.clone(),
                 ..Default::default()
             },
             cx,

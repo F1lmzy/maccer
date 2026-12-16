@@ -2,8 +2,8 @@
 //!
 //! SGR colors/styles are kept as styled runs, cursor-forward becomes spaces,
 //! other escape sequences are dropped, and indexed colors resolve through the
-//! xterm 256-color palette. `render_plain` flattens the runs for the preview
-//! panel, which currently paints plain text.
+//! xterm 256-color palette. `render_plain` flattens the runs for tests or
+//! callers that do not want styled text.
 
 /// One contiguous run of terminal text with its resolved SGR style.
 #[derive(Clone, Debug, Eq, PartialEq)]

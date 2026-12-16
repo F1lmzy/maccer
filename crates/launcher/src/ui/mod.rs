@@ -18,6 +18,7 @@ mod search_input;
 mod service_backend;
 mod service_preview;
 mod state;
+mod terminal_view;
 mod theme;
 
 pub use launcher::{

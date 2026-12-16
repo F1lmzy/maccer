@@ -1826,6 +1826,11 @@ impl Launcher {
     }
 
     fn on_toggle_agents(&mut self, _: &ToggleAgents, _: &mut Window, cx: &mut Context<Self>) {
+        // The shared service owns the root snapshot and its hidden state;
+        // toggling a frontend-only handle would not change the rows it sends.
+        if self.coordinator.is_none() {
+            return;
+        }
         let Some(handle) = self.options.rex.clone() else {
             return;
         };
@@ -1926,7 +1931,6 @@ impl Launcher {
             .as_ref()
             .map(|handle| handle.settings().colors)
             .unwrap_or(false);
-        let text = crate::rex::terminal_text::render_plain(&raw, colors);
         div()
             .id("rex-agent-output")
             .debug_selector(|| "rex-agent-output".into())
@@ -1943,7 +1947,9 @@ impl Launcher {
             .text_size(px(11.5))
             .line_height(px(15.))
             .text_color(theme.foreground)
-            .child(text)
+            .child(crate::ui::terminal_view::styled_terminal(
+                &raw, colors, theme, 11.5, 15.,
+            ))
     }
 
     fn replace_query(&mut self, query: String, cx: &mut Context<Self>) {

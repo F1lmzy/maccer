@@ -92,8 +92,9 @@ reports the pane, watch only those panes every 3 s, persist run state under
 `~/Library/Application Support/maccer/self-modify-runs.json`, and notify when a
 run finishes. `[extensions.raymarch]` controls the command, model, effort,
 permission mode, directory, context, mute and notification settings. The shared
-service exposes the same rows and Show/Close actions; the live message prompt is
-an embedded-GPUI surface.
+service exposes the same rows and Show/Close actions, plus `rexAgent` domain
+data and bounded terminal details so the GPUI frontend still opens the live
+message prompt and preview.
 
 ### Application search and icons
 
