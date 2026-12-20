@@ -42,6 +42,8 @@ impl ClipboardImageFormat {
 pub struct ClipboardImage {
     format: ClipboardImageFormat,
     bytes: Arc<[u8]>,
+    width: u32,
+    height: u32,
 }
 
 impl ClipboardImage {
@@ -49,12 +51,15 @@ impl ClipboardImage {
     /// within the encoded byte and decoded pixel limits.
     #[cfg(target_os = "macos")]
     pub fn from_bytes(format: ClipboardImageFormat, bytes: &[u8]) -> Option<Self> {
-        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES || !image::is_valid(format, bytes) {
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
             return None;
         }
+        let (width, height) = image::validate(format, bytes)?;
         Some(Self {
             format,
             bytes: Arc::from(bytes),
+            width,
+            height,
         })
     }
 
@@ -64,6 +69,37 @@ impl ClipboardImage {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Source width in pixels before preview resampling.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Source height in pixels before preview resampling.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Shared original bytes, for zero-copy in-memory decoding.
+    pub(crate) fn shared_bytes(&self) -> Arc<[u8]> {
+        self.bytes.clone()
+    }
+
+    /// Decode a bounded, straight-alpha BGRA preview without re-encoding to PNG.
+    /// The long edge is at most `max_edge`; orientation metadata is applied.
+    #[cfg(target_os = "macos")]
+    pub fn preview_pixels(
+        &self,
+        max_edge: u32,
+        cancellation: &crate::core::CancellationToken,
+    ) -> Result<(Vec<u8>, u32, u32)> {
+        crate::macos::image_thumbnail::thumbnail_pixels_from_arc(
+            self.shared_bytes(),
+            Some(self.format.pasteboard_type()),
+            max_edge,
+            cancellation,
+        )
     }
 }
 

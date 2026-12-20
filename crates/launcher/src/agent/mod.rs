@@ -289,6 +289,7 @@ pub struct MaccerAgent {
     result_request: Arc<AtomicU64>,
     destroyed: Arc<std::sync::atomic::AtomicBool>,
     icon_cache: Arc<AssetCache>,
+    preview_cache: Arc<AssetCache>,
     icon_sender: async_channel::Sender<IconRequest>,
     clipboard_change_count: Option<i64>,
     last_clipboard_poll: std::time::Instant,
@@ -576,10 +577,13 @@ fn make_registry(fixture: bool) -> Result<EmbeddedRegistry> {
         registry.register(Arc::new(provider), provider_config)?;
     }
     let clipboard = if !fixture && config.providers.clipboard.enabled {
-        let provider = Arc::new(crate::providers::clipboard::ClipboardProvider::new(
-            platform.clone(),
-            config.clipboard.max_entries,
-        ));
+        let provider = Arc::new(
+            crate::providers::clipboard::ClipboardProvider::new(
+                platform.clone(),
+                config.clipboard.max_entries,
+            )
+            .with_preview_prewarm(true),
+        );
         registry.register(provider.clone(), config.providers.clipboard.clone())?;
         Some(provider)
     } else {
@@ -1149,6 +1153,7 @@ fn make_agent(
         result_request,
         destroyed,
         icon_cache,
+        preview_cache: Arc::new(AssetCache::previews()),
         icon_sender: icon_sender_for_agent,
         clipboard_change_count: None,
         last_clipboard_poll: std::time::Instant::now() - std::time::Duration::from_secs(1),
@@ -1235,6 +1240,7 @@ pub unsafe extern "C" fn maccer_agent_connect(socket_path: *const c_char) -> *mu
             result_request: Arc::new(AtomicU64::new(0)),
             destroyed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             icon_cache: caches.icons,
+            preview_cache: caches.previews,
             icon_sender,
             clipboard_change_count: None,
             last_clipboard_poll: std::time::Instant::now(),
@@ -1673,10 +1679,51 @@ pub unsafe extern "C" fn maccer_agent_icon(
     .unwrap_or(ptr::null_mut())
 }
 
-/// Free pixels returned by `maccer_agent_icon`.
+/// Resolve an opaque preview token to owned BGRA pixels (for example a
+/// clipboard image or wallpaper thumbnail advertised as a bounded preview).
 ///
 /// # Safety
-/// `icon` must be null or a pointer returned by `maccer_agent_icon` that has not
+/// `handle` must be a live handle, `token_ptr` must be null or point to a valid
+/// NUL-terminated token, and calls on the handle must be serialized.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maccer_agent_preview(
+    handle: *mut MaccerAgent,
+    token_ptr: *const c_char,
+) -> *mut MaccerIconPixels {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if handle.is_null() || token_ptr.is_null() {
+            return None;
+        }
+        // SAFETY: caller provides a valid NUL-terminated token and live serialized handle.
+        let token = unsafe { CStr::from_ptr(token_ptr) }.to_str().ok()?;
+        if token.is_empty()
+            || !token.bytes().all(|byte| byte.is_ascii_digit())
+            || token.parse::<u64>().ok()?.to_string() != token
+        {
+            return None;
+        }
+        let agent = unsafe { &*handle };
+        let pixels = agent.preview_cache.pixels(token)?;
+        let mut bgra = pixels.bgra.into_boxed_slice();
+        let len = bgra.len();
+        let ptr = bgra.as_mut_ptr();
+        std::mem::forget(bgra);
+        Some(Box::into_raw(Box::new(MaccerIconPixels {
+            bgra: ptr,
+            len,
+            width: pixels.width,
+            height: pixels.height,
+        })))
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Free pixels returned by `maccer_agent_icon` or `maccer_agent_preview`.
+///
+/// # Safety
+/// `icon` must be null or a pointer returned by either getter that has not
 /// already been freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn maccer_agent_icon_free(icon: *mut MaccerIconPixels) {

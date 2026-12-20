@@ -12,6 +12,7 @@ use crate::macos::{
     Platform,
     clipboard::{ClipboardContent, ClipboardImageFormat, ClipboardSnapshot, MAX_TEXT_BYTES},
 };
+use crate::protocol::MAX_PREVIEW_EDGE;
 use anyhow::{Result, bail};
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
@@ -19,11 +20,12 @@ use nucleo_matcher::{
 };
 use serde_json::json;
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 /// Largest history the provider will ever keep, regardless of configuration.
@@ -37,6 +39,10 @@ pub const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_TOTAL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Longest single-line title excerpt, in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 120;
+/// Decoded image previews are tiny relative to their encoded originals, but
+/// still bounded so shared-service sessions cannot grow without limit.
+const MAX_CACHED_PREVIEW_ENTRIES: usize = 8;
+const MAX_CACHED_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
 
 const ID: &str = "clipboard";
 const COPY: &str = "copy";
@@ -75,6 +81,149 @@ struct Store {
     next_id: u64,
     /// Newest entries first; the back of the deque is the oldest.
     entries: VecDeque<Entry>,
+}
+
+struct PreviewPixels {
+    bgra: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+impl PreviewPixels {
+    fn to_preview(&self) -> Preview {
+        Preview::Pixels {
+            bgra: self.bgra.clone(),
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+type PreviewKey = u64;
+
+#[derive(Default)]
+struct PreviewCache {
+    entries: VecDeque<(PreviewKey, Arc<PreviewPixels>)>,
+    bytes: usize,
+    warming: HashSet<PreviewKey>,
+}
+
+#[derive(Default)]
+struct PreviewStore {
+    cache: Mutex<PreviewCache>,
+    settled: Condvar,
+}
+
+impl PreviewCache {
+    fn get(&mut self, id: PreviewKey) -> Option<Arc<PreviewPixels>> {
+        let index = self.entries.iter().position(|(key, _)| *key == id)?;
+        let entry = self.entries.remove(index)?;
+        let pixels = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(pixels)
+    }
+
+    fn contains(&self, id: PreviewKey) -> bool {
+        self.entries.iter().any(|(key, _)| *key == id)
+    }
+
+    fn insert(&mut self, id: PreviewKey, pixels: Arc<PreviewPixels>) {
+        let bytes = pixels.bgra.len();
+        if bytes > MAX_CACHED_PREVIEW_BYTES {
+            return;
+        }
+        if let Some(index) = self.entries.iter().position(|(key, _)| *key == id)
+            && let Some((_, old)) = self.entries.remove(index)
+        {
+            self.bytes = self.bytes.saturating_sub(old.bgra.len());
+        }
+        while self.entries.len() >= MAX_CACHED_PREVIEW_ENTRIES
+            || self.bytes + bytes > MAX_CACHED_PREVIEW_BYTES
+        {
+            let Some((_, old)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.bgra.len());
+        }
+        self.bytes += bytes;
+        self.entries.push_back((id, pixels));
+    }
+
+    fn remove(&mut self, id: PreviewKey) {
+        if let Some(index) = self.entries.iter().position(|(key, _)| *key == id)
+            && let Some((_, old)) = self.entries.remove(index)
+        {
+            self.bytes = self.bytes.saturating_sub(old.bgra.len());
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
+
+impl PreviewStore {
+    fn lock(&self) -> MutexGuard<'_, PreviewCache> {
+        self.cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Releases a decode claim even if decoding unwinds, so waiters cannot hang.
+struct PreviewClaim {
+    store: Arc<PreviewStore>,
+    id: PreviewKey,
+}
+impl Drop for PreviewClaim {
+    fn drop(&mut self) {
+        self.store.lock().warming.remove(&self.id);
+        self.store.settled.notify_all();
+    }
+}
+
+/// Single-flight image preview decode shared by the selected-row path and the
+/// capture-time prewarm. The first caller decodes; concurrent callers wait for
+/// its pixels instead of paying for the same ImageIO decode twice.
+fn resolve_image_preview(
+    store: Arc<PreviewStore>,
+    id: PreviewKey,
+    image: crate::macos::clipboard::ClipboardImage,
+    cancellation: &CancellationToken,
+) -> Result<Arc<PreviewPixels>> {
+    loop {
+        if cancellation.is_cancelled() {
+            bail!("preview cancelled");
+        }
+        let mut cache = store.lock();
+        if let Some(pixels) = cache.get(id) {
+            return Ok(pixels);
+        }
+        if cache.warming.insert(id) {
+            break;
+        }
+        // Another caller owns the decode. Wait briefly so cancellation stays
+        // responsive, then re-check the shared result or claim.
+        let (cache, _) = store
+            .settled
+            .wait_timeout(cache, Duration::from_millis(5))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        drop(cache);
+    }
+    let claim = PreviewClaim {
+        store: store.clone(),
+        id,
+    };
+    let (bgra, width, height) = image.preview_pixels(MAX_PREVIEW_EDGE, cancellation)?;
+    let pixels = Arc::new(PreviewPixels {
+        bgra,
+        width,
+        height,
+    });
+    store.lock().insert(id, pixels.clone());
+    drop(claim);
+    Ok(pixels)
 }
 
 impl Store {
@@ -151,6 +300,8 @@ pub struct ClipboardProvider {
     platform: Arc<dyn Platform>,
     max_entries: usize,
     store: Mutex<Store>,
+    preview_store: Arc<PreviewStore>,
+    prewarm_previews: bool,
     revision: AtomicU64,
 }
 
@@ -160,8 +311,19 @@ impl ClipboardProvider {
             platform,
             max_entries: max_entries.clamp(1, MAX_ENTRIES_LIMIT),
             store: Mutex::new(Store::default()),
+            preview_store: Arc::new(PreviewStore::default()),
+            prewarm_previews: false,
             revision: AtomicU64::new(0),
         }
+    }
+
+    /// Decode the newest image preview on a background worker right after it
+    /// is captured, so opening the clipboard menu is a cache hit instead of
+    /// paying ImageIO's cold decode on the selection frame. Live backends opt
+    /// in; tests and benchmarks keep deterministic on-demand decoding.
+    pub fn with_preview_prewarm(mut self, enabled: bool) -> Self {
+        self.prewarm_previews = enabled;
+        self
     }
 
     /// Injects an owned-source text change (used by fixtures/tests).
@@ -200,10 +362,28 @@ impl ClipboardProvider {
         {
             return false;
         }
+        let prewarm = if self.prewarm_previews {
+            match &content {
+                ClipboardContent::Image(image) => Some(image.clone()),
+                ClipboardContent::Text(_) => None,
+            }
+        } else {
+            None
+        };
         let captured = store.insert(content, self.max_entries);
+        let newest_id = captured.then(|| store.entries.front().map(|entry| entry.id));
         drop(store);
         if captured {
             self.revision.fetch_add(1, Ordering::Relaxed);
+            if let (Some(id), Some(image)) = (newest_id.flatten(), prewarm) {
+                let store = self.preview_store.clone();
+                let _ = std::thread::Builder::new()
+                    .name("maccer-clipboard-preview".into())
+                    .spawn(move || {
+                        let _ =
+                            resolve_image_preview(store, id, image, &CancellationToken::default());
+                    });
+            }
         }
         captured
     }
@@ -212,6 +392,31 @@ impl ClipboardProvider {
         self.store
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_preview_cache(&self) -> MutexGuard<'_, PreviewCache> {
+        self.preview_store.lock()
+    }
+
+    /// Whether decoded preview pixels for `item` are already resident in the
+    /// bounded cache (for example after live capture prewarming).
+    pub fn preview_ready(&self, item: &Item) -> bool {
+        let store = self.lock();
+        let Some(entry) = Self::lookup(&store, item) else {
+            return false;
+        };
+        let id = entry.id;
+        drop(store);
+        self.lock_preview_cache().contains(id)
+    }
+
+    /// Original image format and source dimensions for a current row.
+    pub fn image_metadata(&self, item: &Item) -> Option<(ClipboardImageFormat, u32, u32)> {
+        let store = self.lock();
+        match &Self::lookup(&store, item)?.content {
+            ClipboardContent::Image(image) => Some((image.format(), image.width(), image.height())),
+            ClipboardContent::Text(_) => None,
+        }
     }
 
     fn lookup<'a>(store: &'a Store, item: &Item) -> Option<&'a Entry> {
@@ -276,23 +481,37 @@ impl Provider for ClipboardProvider {
     }
     fn supports_preview(&self, item: &Item) -> bool {
         let store = self.lock();
-        Self::lookup(&store, item).and_then(Entry::text).is_some()
+        Self::lookup(&store, item).is_some()
     }
     fn preview_revision(&self, _item: &Item) -> u64 {
-        self.revision()
+        // Entries are immutable for their id; unrelated clipboard changes must
+        // not invalidate a decoded preview in the UI cache.
+        0
     }
     fn preview(&self, item: &Item, cancellation: &CancellationToken) -> Result<Option<Preview>> {
         if cancellation.is_cancelled() {
             bail!("preview cancelled");
         }
-        let store = self.lock();
-        let Some(text) = Self::lookup(&store, item).and_then(Entry::text) else {
-            return Ok(None);
+        // Copy the immutable content out before decoding or waiting on the
+        // cache, so pasteboard capture never blocks behind image work.
+        let (id, content) = {
+            let store = self.lock();
+            let Some(entry) = Self::lookup(&store, item) else {
+                return Ok(None);
+            };
+            (entry.id, entry.content.clone())
         };
-        Ok(Some(Preview::Text {
-            text: text.to_string(),
-            truncated: false,
-        }))
+        match content {
+            ClipboardContent::Text(text) => Ok(Some(Preview::Text {
+                text: text.to_string(),
+                truncated: false,
+            })),
+            ClipboardContent::Image(image) => {
+                let pixels =
+                    resolve_image_preview(self.preview_store.clone(), id, image, cancellation)?;
+                Ok(Some(pixels.to_preview()))
+            }
+        }
     }
     fn search(&self, query: &SearchQuery, ctx: &SearchContext) -> Result<Vec<Item>> {
         if ctx.cancellation.is_cancelled() || ctx.limit == 0 {
@@ -438,6 +657,11 @@ impl Provider for ClipboardProvider {
             other => bail!("unsupported clipboard action: {other}"),
         }
         drop(store);
+        match action_id {
+            DELETE => self.lock_preview_cache().remove(id),
+            CLEAR => self.lock_preview_cache().clear(),
+            _ => {}
+        }
         self.revision.fetch_add(1, Ordering::Relaxed);
         Ok(ActionOutcome::RefreshSearch)
     }
@@ -534,7 +758,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn image_copy_restores_original_type_and_bytes_without_paste_or_preview() {
+    fn image_copy_restores_original_type_and_bytes_without_paste_and_renders_preview() {
         let (p, platform) = provider(4);
         let format = ClipboardImageFormat::Png;
         let bytes = include_bytes!("../../tests/fixtures/orientation-alpha.png");
@@ -552,12 +776,24 @@ mod tests {
         assert_eq!(row.payload, json!({"entry": 0}));
         assert_eq!(p.search(&query("intervening"), &ctx(10)).unwrap().len(), 1);
         assert!(p.search(&query("PNG"), &ctx(10)).unwrap().is_empty());
-        assert!(!p.supports_preview(row));
-        assert!(
-            p.preview(row, &CancellationToken::default())
-                .unwrap()
-                .is_none()
+        assert!(p.supports_preview(row));
+        let Some(Preview::Pixels {
+            bgra,
+            width,
+            height,
+        }) = p.preview(row, &CancellationToken::default()).unwrap()
+        else {
+            panic!("expected image preview pixels");
+        };
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(
+            bgra,
+            [0, 0, 255, 255, 0, 255, 0, 128, 255, 0, 0, 255, 0, 0, 0, 0,]
         );
+        assert_eq!(p.preview_revision(row), 0);
+        // Preview decoding is lazy and never mutates or re-encodes the stored
+        // original representation.
+        assert_eq!(p.image_metadata(row), Some((format, 2, 2)));
         assert_eq!(p.actions(row)[0].id.0, COPY);
         assert!(p.actions(row).iter().all(|action| action.id.0 != PASTE));
         assert!(
@@ -609,6 +845,175 @@ mod tests {
             p.search(&query(""), &ctx(10)).unwrap().is_empty(),
             "Clear includes pins"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn image_preview_cache_is_reused_stable_and_invalidated_on_delete() {
+        let (p, _) = provider(4);
+        baseline(&p);
+        let bytes = include_bytes!("../../tests/fixtures/rotated.tiff");
+        let image = ClipboardImage::from_bytes(ClipboardImageFormat::Tiff, bytes).unwrap();
+        assert!(capture_image(&p, 2, Some(image.clone())));
+        let row = p.search(&query(""), &ctx(10)).unwrap().remove(0);
+        assert!(p.supports_preview(&row));
+        let first = p
+            .preview(&row, &CancellationToken::default())
+            .unwrap()
+            .unwrap();
+        let Preview::Pixels {
+            bgra,
+            width,
+            height,
+        } = first
+        else {
+            panic!("expected image preview");
+        };
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(bgra, [255, 0, 0, 255, 0, 0, 255, 255]);
+        assert_eq!(p.preview_revision(&row), 0);
+        // Unrelated clipboard changes must not invalidate the stable cache key.
+        assert!(p.capture(3, Some("intervening text")));
+        assert_ne!(p.revision(), 0);
+        assert_eq!(p.preview_revision(&row), 0);
+        let Preview::Pixels { bgra: second, .. } = p
+            .preview(&row, &CancellationToken::default())
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected cached image preview");
+        };
+        assert_eq!(second, bgra);
+        p.activate(
+            &row,
+            &Action {
+                id: ActionId(DELETE.into()),
+                title: "Delete".into(),
+            },
+        )
+        .unwrap();
+        assert!(!p.supports_preview(&row));
+        assert!(
+            p.preview(&row, &CancellationToken::default())
+                .unwrap()
+                .is_none()
+        );
+        assert!(p.lock_preview_cache().entries.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn image_preview_is_single_flight_cancellable_and_prewarmed_when_enabled() {
+        let fake = Arc::new(Fake::default());
+        let p = Arc::new(ClipboardProvider::new(fake, 4).with_preview_prewarm(true));
+        assert!(!p.capture(1000, None));
+        let bytes = include_bytes!("../../tests/fixtures/orientation-alpha.png");
+        let image = ClipboardImage::from_bytes(ClipboardImageFormat::Png, bytes).unwrap();
+        assert!(capture_image(&p, 2, Some(image.clone())));
+        let row = p.search(&query(""), &ctx(10)).unwrap().remove(0);
+        // The live capture path starts decoding immediately; wait for the cache
+        // instead of requiring the selection to pay ImageIO's cold decode.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if let Some(pixels) = p.lock_preview_cache().get(0) {
+                assert_eq!((pixels.width, pixels.height), (2, 2));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "capture prewarm did not populate the preview cache"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut workers = Vec::new();
+        for _ in 0..8 {
+            let p = p.clone();
+            let row = row.clone();
+            workers.push(std::thread::spawn(move || {
+                p.preview(&row, &CancellationToken::default())
+                    .unwrap()
+                    .unwrap()
+            }));
+        }
+        for worker in workers {
+            let Preview::Pixels {
+                bgra,
+                width,
+                height,
+            } = worker.join().unwrap()
+            else {
+                panic!("expected image preview");
+            };
+            assert_eq!((width, height), (2, 2));
+            assert_eq!(
+                bgra,
+                [0, 0, 255, 255, 0, 255, 0, 128, 255, 0, 0, 255, 0, 0, 0, 0,]
+            );
+        }
+
+        // Cancellation before claiming or waiting fails without touching pixels.
+        let (fresh, _) = provider(4);
+        baseline(&fresh);
+        assert!(capture_image(&fresh, 2, Some(image)));
+        let row = fresh.search(&query(""), &ctx(10)).unwrap().remove(0);
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        let error = fresh.preview(&row, &cancelled).unwrap_err();
+        assert!(error.to_string().contains("cancelled"), "{error}");
+    }
+
+    #[test]
+    fn preview_cache_evicts_by_entry_count_and_byte_budget() {
+        let mut cache = PreviewCache::default();
+        for id in 0..MAX_CACHED_PREVIEW_ENTRIES as u64 {
+            cache.insert(
+                id,
+                Arc::new(PreviewPixels {
+                    bgra: vec![0; 4],
+                    width: 1,
+                    height: 1,
+                }),
+            );
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHED_PREVIEW_ENTRIES);
+        cache.insert(
+            MAX_CACHED_PREVIEW_ENTRIES as u64,
+            Arc::new(PreviewPixels {
+                bgra: vec![0; 4],
+                width: 1,
+                height: 1,
+            }),
+        );
+        assert_eq!(cache.entries.len(), MAX_CACHED_PREVIEW_ENTRIES);
+        assert!(cache.get(0).is_none(), "oldest entry is evicted");
+        assert!(cache.get(MAX_CACHED_PREVIEW_ENTRIES as u64).is_some());
+
+        let huge = MAX_CACHED_PREVIEW_BYTES + 1;
+        cache.insert(
+            999,
+            Arc::new(PreviewPixels {
+                bgra: vec![0; huge],
+                width: 1,
+                height: 1,
+            }),
+        );
+        assert!(
+            cache.get(999).is_none(),
+            "oversized preview is never cached"
+        );
+        let half = MAX_CACHED_PREVIEW_BYTES / 2 + 1;
+        for id in [1000, 1001] {
+            cache.insert(
+                id,
+                Arc::new(PreviewPixels {
+                    bgra: vec![0; half],
+                    width: 1,
+                    height: 1,
+                }),
+            );
+        }
+        assert!(cache.get(1000).is_none(), "byte budget evicts oldest");
+        assert!(cache.get(1001).is_some());
     }
 
     #[cfg(target_os = "macos")]

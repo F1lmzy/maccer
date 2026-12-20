@@ -62,6 +62,7 @@ impl ServicePreview {
     pub fn elements(
         &self,
         images: &std::collections::HashMap<std::path::PathBuf, std::sync::Arc<gpui::RenderImage>>,
+        previews: &std::collections::HashMap<std::path::PathBuf, std::sync::Arc<gpui::RenderImage>>,
         theme: &Theme,
     ) -> Vec<gpui::AnyElement> {
         use gpui::{div, prelude::*};
@@ -170,10 +171,10 @@ impl ServicePreview {
                         alt,
                         fallback,
                     } => {
-                        if let Some(image) = source
-                            .as_ref()
-                            .and_then(|source| images.get(&std::path::PathBuf::from(source)))
-                        {
+                        if let Some(image) = source.as_ref().and_then(|source| {
+                            let path = std::path::PathBuf::from(source);
+                            images.get(&path).or_else(|| previews.get(&path))
+                        }) {
                             base.child(
                                 gpui::img(image.clone())
                                     .max_w_full()
@@ -261,7 +262,10 @@ impl From<&Value> for ServicePreviewBlock {
                 source: block
                     .get("source")
                     .and_then(Value::as_str)
-                    .filter(|s| s.starts_with("image://maccer-icons/"))
+                    .filter(|s| {
+                        s.starts_with("image://maccer-icons/")
+                            || s.starts_with("image://maccer-previews/")
+                    })
                     .map(str::to_owned),
                 alt: block
                     .get("alt")
@@ -315,6 +319,17 @@ mod tests {
         assert!(
             matches!(&preview.blocks[3], ServicePreviewBlock::Image { source: Some(source), .. } if source.ends_with("token"))
         );
+        let preview_asset = ServicePreviewBlock::from(&json!({
+            "type": "image",
+            "source": "image://maccer-previews/7",
+            "alt": "Clipboard preview",
+            "fallbackText": "image fallback"
+        }));
+        assert!(matches!(
+            preview_asset,
+            ServicePreviewBlock::Image { source: Some(source), .. }
+                if source == "image://maccer-previews/7"
+        ));
         assert!(
             matches!(&preview.blocks[4], ServicePreviewBlock::Unknown { fallback } if fallback == "future fallback")
         );

@@ -225,7 +225,8 @@ fn run(args: Args) -> Result<()> {
             launcher_agent::providers::clipboard::ClipboardProvider::new(
                 Arc::new(NativePlatform),
                 config.clipboard.max_entries,
-            ),
+            )
+            .with_preview_prewarm(true),
         );
         registry.register(provider.clone(), config.providers.clipboard.clone())?;
         Some(provider)

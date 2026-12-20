@@ -912,24 +912,40 @@ impl Launcher {
                             provider, id, &content,
                         );
                         for block in &preview.blocks {
-                            if let crate::ui::service_preview::ServicePreviewBlock::Image {
+                            let crate::ui::service_preview::ServicePreviewBlock::Image {
                                 source: Some(source),
                                 ..
                             } = block
-                                && let Some(pixels) = self.service.as_ref().and_then(|service| {
-                                    service.icon(source.rsplit('/').next().unwrap_or_default())
+                            else {
+                                continue;
+                            };
+                            let token = source.rsplit('/').next().unwrap_or_default();
+                            let is_preview = source.starts_with("image://maccer-previews/");
+                            let Some(pixels) = self.service.as_ref().and_then(|service| {
+                                if is_preview {
+                                    service.preview(token)
+                                } else {
+                                    service.icon(token)
+                                }
+                            }) else {
+                                continue;
+                            };
+                            let Some(image) =
+                                crate::ui::preview_image::PreparedPreview::new(Preview::Pixels {
+                                    bgra: pixels.bgra,
+                                    width: pixels.width,
+                                    height: pixels.height,
                                 })
-                                && let Some(image) = crate::ui::preview_image::PreparedPreview::new(
-                                    Preview::Pixels {
-                                        bgra: pixels.bgra,
-                                        width: pixels.width,
-                                        height: pixels.height,
-                                    },
-                                )
                                 .ok()
                                 .and_then(|prepared| prepared.image)
-                            {
-                                self.cache_service_icon(PathBuf::from(source), image);
+                            else {
+                                continue;
+                            };
+                            let key = PathBuf::from(source);
+                            if is_preview {
+                                self.cache_preview(key, image);
+                            } else {
+                                self.cache_service_icon(key, image);
                             }
                         }
                         self.service.as_mut().unwrap().preview = Some(preview);
@@ -2559,7 +2575,11 @@ impl Launcher {
                     .text_color(self.theme.muted)
                     .child("Preview unavailable");
             }
-            return panel.children(preview.elements(&self.icon_cache, &self.theme));
+            return panel.children(preview.elements(
+                &self.icon_cache,
+                &self.preview_cache,
+                &self.theme,
+            ));
         }
         match &self.preview {
             Some(Preview::Text { text, truncated }) => {
@@ -5853,6 +5873,136 @@ mod tests {
             desktop.0.lock().unwrap().last().unwrap(),
             "copy:Owned clipboard sample\nPreview body"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn shared_clipboard_image_renders_a_preview_asset_in_gpui(cx: &mut TestAppContext) {
+        struct Desktop;
+        impl crate::macos::Platform for Desktop {
+            fn launch_application(&self, _: &std::path::Path) -> Result<()> {
+                unreachable!()
+            }
+            fn reveal_in_finder(&self, _: &std::path::Path) -> Result<()> {
+                unreachable!()
+            }
+            fn open_url(&self, _: &str) -> Result<()> {
+                unreachable!()
+            }
+            fn copy_text(&self, _: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+        let clipboard = Arc::new(crate::providers::clipboard::ClipboardProvider::new(
+            Arc::new(Desktop),
+            20,
+        ));
+        clipboard.capture(1, None);
+        let bytes = include_bytes!("../../tests/fixtures/orientation-alpha.png");
+        let image = crate::macos::clipboard::ClipboardImage::from_bytes(
+            crate::macos::clipboard::ClipboardImageFormat::Png,
+            bytes,
+        )
+        .unwrap();
+        assert!(
+            clipboard.capture_snapshot(crate::macos::clipboard::ClipboardSnapshot {
+                change_count: 2,
+                content: Some(crate::macos::clipboard::ClipboardContent::Image(image)),
+            })
+        );
+        // Warm the provider preview on the test thread. The GPUI test harness
+        // occupies the main runloop that ImageIO's first-call setup may wait
+        // on, while a real service keeps its Cocoa runloop pumping. This test
+        // still exercises the service asset protocol, client fetch and GPUI
+        // preview-cache handoff below.
+        let rows = clipboard
+            .search(
+                &crate::core::SearchQuery {
+                    raw: ":".into(),
+                    text: String::new(),
+                },
+                &crate::core::SearchContext {
+                    generation: 1,
+                    cancellation: crate::core::CancellationToken::default(),
+                    limit: 8,
+                },
+            )
+            .unwrap();
+        assert!(
+            clipboard
+                .preview(&rows[0], &crate::core::CancellationToken::default())
+                .unwrap()
+                .is_some()
+        );
+        let assets = crate::service::AssetStore::new(Arc::new(crate::service::NativeIconResolver));
+        let service = crate::service::Service::with_assets(
+            vec![(
+                Arc::new(crate::service::ClipboardServiceProvider::with_assets(
+                    clipboard,
+                    assets.clone(),
+                )),
+                crate::core::ProviderConfig {
+                    prefix: Some(":".into()),
+                    ..Default::default()
+                },
+            )],
+            Arc::new(HistoryStore::in_memory().unwrap()),
+            assets,
+        )
+        .unwrap();
+        let server = FixtureService::with_service(service);
+        let window = open_service(cx, &server.socket());
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, window, cx| {
+                    launcher.show(window, cx);
+                    launcher.replace_query(":".into(), cx);
+                    launcher.start_search(cx);
+                })
+                .unwrap()
+        });
+        poll_service_until(cx, &window, "scoped clipboard image", |launcher| {
+            !launcher.state.searching
+                && launcher
+                    .state
+                    .items
+                    .iter()
+                    .any(|item| item.provider.0 == "clipboard" && item.title == "PNG Image")
+        });
+        cx.update(|cx| {
+            window
+                .update(cx, |launcher, _, cx| launcher.refresh_preview(cx))
+                .unwrap()
+        });
+        poll_service_until(cx, &window, "service image preview asset", |launcher| {
+            launcher
+                .service
+                .as_ref()
+                .is_some_and(|service| service.preview.is_some())
+        });
+        cx.read(|cx| {
+            let launcher = window.read(cx).unwrap();
+            let preview = launcher.service.as_ref().unwrap().preview.as_ref().unwrap();
+            let crate::ui::service_preview::ServicePreviewBlock::Image {
+                source: Some(source),
+                alt,
+                ..
+            } = &preview.blocks[0]
+            else {
+                panic!("expected image preview block: {:?}", preview.blocks);
+            };
+            assert!(source.starts_with("image://maccer-previews/"));
+            assert_eq!(alt, "PNG image · 2 × 2");
+            let image = launcher
+                .preview_cache
+                .get(&PathBuf::from(source))
+                .expect("preview asset pixels were prepared for GPUI");
+            assert_eq!(image.frame_count(), 1);
+            assert_eq!(
+                image.as_bytes(0).unwrap(),
+                &[0, 0, 255, 255, 0, 255, 0, 128, 255, 0, 0, 255, 0, 0, 0, 0]
+            );
+        });
     }
 
     #[gpui::test]

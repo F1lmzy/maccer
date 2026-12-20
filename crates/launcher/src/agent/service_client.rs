@@ -266,6 +266,11 @@ fn run(
         .capabilities
         .iter()
         .any(|value| value == "iconAssetsBgra8");
+    let has_previews = client
+        .hello()
+        .capabilities
+        .iter()
+        .any(|value| value == "previewAssetsBgra8");
     let has_details = client
         .hello()
         .capabilities
@@ -447,10 +452,33 @@ fn run(
                                 let ContentBlock::Image { asset, .. } = block else {
                                     continue;
                                 };
-                                if fetched >= 4
-                                    || !has_icons
-                                    || !asset.representations.iter().any(|r| r == "bgra8")
+                                let (cache, prefix) = if has_previews
+                                    && asset
+                                        .representations
+                                        .iter()
+                                        .any(|r| r == crate::protocol::REPRESENTATION_PREVIEW)
                                 {
+                                    (&caches.previews, "maccer-previews")
+                                } else if has_icons
+                                    && asset
+                                        .representations
+                                        .iter()
+                                        .any(|r| r == crate::protocol::REPRESENTATION_ICON)
+                                {
+                                    (&caches.icons, "maccer-icons")
+                                } else {
+                                    continue;
+                                };
+                                // Details are re-requested when selection moves away and
+                                // back. Re-announce cached pixels instead of downloading
+                                // and decoding the same preview again.
+                                let key = format!("{}:{}", asset.id, asset.revision);
+                                if let Some(token) = cache.token(&key) {
+                                    encoded["source"] =
+                                        Value::String(format!("image://{prefix}/{token}"));
+                                    continue;
+                                }
+                                if fetched >= 4 {
                                     continue;
                                 }
                                 fetched += 1;
@@ -466,7 +494,7 @@ fn run(
                                             "{}:{}",
                                             image.metadata.asset_id, image.metadata.revision
                                         );
-                                        if let Some(token) = caches.icons.insert(
+                                        if let Some(token) = cache.insert(
                                             key,
                                             PixelIcon {
                                                 bgra: image.bytes,
@@ -474,9 +502,8 @@ fn run(
                                                 height: image.metadata.height,
                                             },
                                         ) {
-                                            encoded["source"] = Value::String(format!(
-                                                "image://maccer-icons/{token}"
-                                            ));
+                                            encoded["source"] =
+                                                Value::String(format!("image://{prefix}/{token}"));
                                         }
                                     }
                                     Err(error) => {

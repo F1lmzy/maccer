@@ -92,7 +92,7 @@ fn clipboard_meta(item: &Item) -> Option<String> {
         return Some("Pinned".into());
     }
     if matches!(item.title.as_str(), "PNG Image" | "TIFF Image") {
-        return Some(item.title.clone());
+        return Some("Image".into());
     }
     if subtitle.starts_with("Text") {
         return Some("Text".into());
@@ -231,6 +231,9 @@ pub(crate) fn item_symbol(item: &Item) -> Option<String> {
             .unwrap_or_default();
         return Some(home_symbol(provider).into());
     }
+    if item.provider.0 == "clipboard" && matches!(item.title.as_str(), "PNG Image" | "TIFF Image") {
+        return Some("photo".into());
+    }
     if let Some(IconDescriptor::Text(glyph)) = &item.icon {
         let glyph = glyph.trim();
         let mapped = match glyph {
@@ -296,6 +299,7 @@ pub(crate) fn fallback_glyph(item: &Item) -> Option<String> {
         "calculator" => "=",
         "shell" => "›",
         "web" => "↗",
+        "clipboard" if matches!(item.title.as_str(), "PNG Image" | "TIFF Image") => "▧",
         "clipboard" => "▤",
         "themes" => "◧",
         "wallpapers" => "◧",
@@ -354,7 +358,7 @@ mod tests {
                 Some("Image clipboard")
             ))
             .as_deref(),
-            Some("PNG Image")
+            Some("Image")
         );
         assert_eq!(
             row_meta(&item(
@@ -456,5 +460,14 @@ mod tests {
         assert_eq!(item_symbol(&unknown), None);
         let fallback = item("themes", "themes:night", "Night", None);
         assert_eq!(item_symbol(&fallback).as_deref(), Some("paintpalette"));
+        let image = item(
+            "clipboard",
+            "clipboard:1",
+            "PNG Image",
+            Some("Image clipboard"),
+        );
+        assert_eq!(item_symbol(&image).as_deref(), Some("photo"));
+        let text = item("clipboard", "clipboard:2", "notes", Some("Text clipboard"));
+        assert_eq!(item_symbol(&text).as_deref(), Some("doc.on.clipboard"));
     }
 }

@@ -74,6 +74,13 @@ void maccer_agent_string_free(char *value);
  * except the free functions are serialized on the UI thread.
  */
 MaccerIconPixels *maccer_agent_icon(MaccerAgent *agent, const char *token);
+/*
+ * Copies pixels for a previously delivered image://maccer-previews/<token>
+ * asset (bounded previewBgra8, at most 384x384, straight-alpha BGRA). This
+ * never decodes an image. Returns NULL for missing/invalid tokens. Free with
+ * maccer_agent_icon_free().
+ */
+MaccerIconPixels *maccer_agent_preview(MaccerAgent *agent, const char *token);
 void maccer_agent_icon_free(MaccerIconPixels *icon);
 
 #ifdef __cplusplus

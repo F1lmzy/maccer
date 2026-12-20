@@ -367,10 +367,14 @@ fn live_apps(
             launcher_agent::providers::clipboard::ClipboardProvider::new(
                 platform,
                 config.clipboard.max_entries,
-            ),
+            )
+            .with_preview_prewarm(true),
         );
         registrations.push((
-            Arc::new(ClipboardServiceProvider::new(provider.clone())),
+            Arc::new(ClipboardServiceProvider::with_assets(
+                provider.clone(),
+                assets.clone(),
+            )),
             config.providers.clipboard,
         ));
         Some(ClipboardMonitor::new(provider))

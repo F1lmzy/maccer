@@ -12,7 +12,8 @@ use launcher_agent::protocol::{
 use launcher_agent::providers::clipboard::ClipboardProvider;
 use launcher_agent::providers::web::WebProvider;
 use launcher_agent::service::{
-    ClipboardServiceProvider, Server, Service, ServiceProvider, WebServiceProvider,
+    AssetStore, ClipboardServiceProvider, NativeIconResolver, Server, Service, ServiceProvider,
+    WebServiceProvider,
 };
 use std::{
     path::Path,
@@ -72,8 +73,11 @@ impl Running {
             )
             .unwrap(),
         ));
-        let clips: Arc<dyn ServiceProvider> =
-            Arc::new(ClipboardServiceProvider::new(clipboard.clone()));
+        let assets = AssetStore::new(Arc::new(NativeIconResolver));
+        let clips: Arc<dyn ServiceProvider> = Arc::new(ClipboardServiceProvider::with_assets(
+            clipboard.clone(),
+            assets.clone(),
+        ));
         let config = |prefix: &str| ProviderConfig {
             enabled,
             prefix: Some(prefix.into()),
@@ -82,9 +86,10 @@ impl Running {
             ..Default::default()
         };
         let history = Arc::new(HistoryStore::in_memory().unwrap());
-        let service = Service::new(
+        let service = Service::with_assets(
             vec![(web, config("?")), (clips, config(":"))],
             history.clone(),
+            assets,
         )
         .unwrap();
         let dir = tempfile::Builder::new()
@@ -330,10 +335,21 @@ fn clipboard_stays_scoped_and_mutations_refresh_without_paste_or_history() {
 }
 #[cfg(target_os = "macos")]
 #[test]
-fn shared_clipboard_copies_image_from_backend_without_exposing_image_data() {
+fn shared_clipboard_copies_image_and_exposes_only_a_bounded_preview_asset() {
     let running = Running::new(true);
     let format = ClipboardImageFormat::Tiff;
     let bytes = include_bytes!("fixtures/rotated.tiff");
+    // Warm ImageIO's process-wide first-call setup outside the socket path.
+    // Without a bundled Info.plist, that one-time CoreFoundation lookup scans
+    // the test binary's (potentially large) directory and can outlast the
+    // client's five-second socket deadline.
+    let _ = ClipboardImage::from_bytes(format, bytes)
+        .unwrap()
+        .preview_pixels(
+            launcher_agent::protocol::MAX_PREVIEW_EDGE,
+            &launcher_agent::core::CancellationToken::default(),
+        )
+        .unwrap();
     let capture = |change_count, bytes: &[u8]| {
         running.clipboard.capture_snapshot(ClipboardSnapshot {
             change_count,
@@ -376,17 +392,39 @@ fn shared_clipboard_copies_image_from_backend_without_exposing_image_data() {
     );
     assert!(row.data.is_none());
     assert!(row.content.is_empty());
-    assert!(!row.details_available);
-    assert!(
-        first
-            .get_details(&GetDetailsParams {
-                view_id: viewed.view_id.clone(),
-                revision: viewed.revision.clone(),
-                provider_id: "clipboard".into(),
-                item_id: row.id.clone(),
-            })
-            .is_err()
-    );
+    assert!(row.details_available);
+    let details_request = GetDetailsParams {
+        view_id: viewed.view_id.clone(),
+        revision: viewed.revision.clone(),
+        provider_id: "clipboard".into(),
+        item_id: row.id.clone(),
+    };
+    let details = first.get_details(&details_request).unwrap();
+    assert!(serde_json::to_vec(&details).unwrap().len() < 4096);
+    let ContentBlock::Image {
+        asset,
+        alt,
+        fallback_text,
+    } = &details.content[0]
+    else {
+        panic!("expected a bounded image preview block");
+    };
+    assert_eq!(alt, "TIFF image · 2 × 1");
+    assert_eq!(fallback_text, "Clipboard image preview");
+    assert_eq!(asset.representations, ["previewBgra8"]);
+    let preview = first.get_asset(asset).expect("preview asset is fetchable");
+    assert_eq!(preview.metadata.representation, "previewBgra8");
+    assert_eq!((preview.metadata.width, preview.metadata.height), (2, 1));
+    assert_eq!(preview.bytes, [255, 0, 0, 255, 0, 0, 255, 255]);
+    // Re-selecting the same row while the snapshot is current reuses the same
+    // asset reference so the frontend can answer from its pixel cache.
+    let again = first.get_details(&details_request).unwrap();
+    let ContentBlock::Image { asset: again, .. } = &again.content[0] else {
+        panic!("expected image preview again");
+    };
+    assert_eq!(again.id, asset.id);
+    assert_eq!(again.revision, asset.revision);
+    assert!(!serde_json::to_string(&viewed).unwrap().contains("255,0,0"));
 
     // Select the image rather than the newer text row in the second session.
     let copied = second

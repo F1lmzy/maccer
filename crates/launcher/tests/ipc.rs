@@ -748,6 +748,145 @@ fn service_asset_pixels_populate_the_existing_cache_only_icon_abi() {
     }
 }
 
+struct PreviewDetailsProvider {
+    store: Arc<AssetStore>,
+}
+impl Provider for PreviewDetailsProvider {
+    fn id(&self) -> ProviderId {
+        ProviderId("preview".into())
+    }
+    fn name(&self) -> &str {
+        "Preview"
+    }
+    fn search(&self, _: &SearchQuery, _: &SearchContext) -> Result<Vec<Item>> {
+        Ok(vec![Item {
+            id: ItemId("image".into()),
+            provider: self.id(),
+            title: "Image result".into(),
+            subtitle: None,
+            keywords: vec![],
+            icon: None,
+            score: 0.0,
+            payload: json!({"private":"/private/image.png"}),
+        }])
+    }
+    fn actions(&self, _: &Item) -> Vec<Action> {
+        vec![]
+    }
+    fn activate(&self, _: &Item, _: &Action) -> Result<ActionOutcome> {
+        anyhow::bail!("preview test has no actions")
+    }
+}
+impl ServiceProvider for PreviewDetailsProvider {
+    fn description(&self) -> &str {
+        "Preview details test"
+    }
+    fn kind(&self) -> &str {
+        "preview"
+    }
+    fn presentation(&self, _: &Item) -> ItemPresentation {
+        ItemPresentation {
+            kind: "preview".into(),
+            icon: None,
+            content: vec![],
+            data: None,
+        }
+    }
+    fn details_available(&self, _: &Item) -> bool {
+        true
+    }
+    fn details(&self, _: &Item) -> Result<Vec<ContentBlock>> {
+        let asset =
+            self.store
+                .store_preview_pixels(vec![255, 0, 0, 255, 0, 0, 255, 128], 2, 1, 1)?;
+        Ok(vec![ContentBlock::Image {
+            asset,
+            alt: "2 × 1 preview".into(),
+            fallback_text: "Preview image".into(),
+        }])
+    }
+}
+
+#[test]
+fn preview_assets_reach_the_frontend_under_the_preview_namespace_and_c_abi() {
+    let assets = AssetStore::new(Arc::new(FakeIcons));
+    let provider = Arc::new(PreviewDetailsProvider {
+        store: assets.clone(),
+    });
+    let service = Service::with_assets(
+        vec![(provider, ProviderConfig::default())],
+        Arc::new(HistoryStore::in_memory().unwrap()),
+        assets,
+    )
+    .unwrap();
+    let service = FixtureService::with_service(service);
+    let socket = CString::new(service.path.to_str().unwrap()).unwrap();
+    let agent = unsafe { launcher_agent::agent::maccer_agent_connect(socket.as_ptr()) };
+    next_event(agent, Duration::from_secs(2), |e| e["type"] == "ready");
+    unsafe {
+        send(agent, json!({"op":"search","request":1,"query":""})).unwrap();
+    }
+    let home = next_event(agent, Duration::from_secs(2), |e| {
+        e["type"] == "results" && e["request"] == 1
+    });
+    assert!(
+        home["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "preview")
+    );
+    unsafe {
+        send(
+            agent,
+            json!({"op":"activate","request":2,"search_request":1,"provider":"menu","id":"preview","action":"open"}),
+        )
+        .unwrap();
+    }
+    next_event(agent, Duration::from_secs(2), |e| {
+        e["type"] == "outcome" && e["request"] == 2
+    });
+    unsafe {
+        send(agent, json!({"op":"search","request":3,"query":""})).unwrap();
+    }
+    let results = next_event(agent, Duration::from_secs(2), |e| {
+        e["type"] == "results" && e["request"] == 3
+    });
+    let item = results["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["provider"] == "preview")
+        .unwrap();
+    unsafe {
+        send(
+            agent,
+            json!({"op":"details","request":1,"search_request":3,"provider":"preview","id":item["id"]}),
+        )
+        .unwrap();
+    }
+    let details = next_event(agent, Duration::from_secs(2), |event| {
+        event["type"] == "details" && event["detailRequest"] == 1
+    });
+    let source = details["content"][0]["source"].as_str().unwrap();
+    assert!(source.starts_with("image://maccer-previews/"));
+    let token = source.strip_prefix("image://maccer-previews/").unwrap();
+    let token_c = CString::new(token).unwrap();
+    let pixels = unsafe { launcher_agent::agent::maccer_agent_preview(agent, token_c.as_ptr()) };
+    assert!(!pixels.is_null());
+    let pixels_ref = unsafe { &*pixels };
+    assert_eq!((pixels_ref.width, pixels_ref.height), (2, 1));
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(pixels_ref.bgra, pixels_ref.len) },
+        &[255, 0, 0, 255, 0, 0, 255, 128]
+    );
+    assert!(unsafe { launcher_agent::agent::maccer_agent_icon(agent, token_c.as_ptr()) }.is_null());
+    unsafe {
+        launcher_agent::agent::maccer_agent_icon_free(pixels as *const _ as *mut _);
+        launcher_agent::agent::maccer_agent_destroy(agent);
+    }
+}
+
 #[test]
 fn separate_frontend_handles_keep_independent_service_sessions() {
     let service = FixtureService::start();

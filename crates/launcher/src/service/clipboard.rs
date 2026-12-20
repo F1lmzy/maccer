@@ -4,11 +4,12 @@ use crate::core::{
     Action, ActionOutcome, CancellationToken, Item, Preview, Provider, ProviderId, SearchContext,
     SearchQuery,
 };
-use crate::protocol::{ContentBlock, Icon};
+use crate::macos::clipboard::ClipboardImageFormat;
+use crate::protocol::{AssetRef, ContentBlock, Icon};
 use crate::providers::clipboard::ClipboardProvider;
-use crate::service::{ItemPresentation, ServiceProvider};
+use crate::service::{AssetStore, ItemPresentation, ServiceProvider};
 use anyhow::{Result, bail};
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
 /// Main-thread backend capture only; frontends never own a second timer.
 /// `new` does not inspect the pasteboard. The first tick establishes a baseline.
@@ -49,12 +50,67 @@ impl ClipboardMonitor {
     }
 }
 
+const MAX_CACHED_PREVIEW_ASSETS: usize = 8;
+
 pub struct ClipboardServiceProvider {
     inner: Arc<ClipboardProvider>,
+    assets: Option<Arc<AssetStore>>,
+    /// Stable asset references per (item, provider revision) keep repeated
+    /// details requests from re-registering and re-transferring identical
+    /// preview pixels while a view snapshot is still current.
+    preview_assets: std::sync::Mutex<VecDeque<(String, String, AssetRef)>>,
 }
 impl ClipboardServiceProvider {
     pub fn new(inner: Arc<ClipboardProvider>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            assets: None,
+            preview_assets: std::sync::Mutex::new(VecDeque::new()),
+        }
+    }
+
+    /// Attach the shared lazily fetched preview asset store. Without one, image
+    /// details fall back to text and the service advertises no preview assets.
+    pub fn with_assets(inner: Arc<ClipboardProvider>, assets: Arc<AssetStore>) -> Self {
+        Self {
+            inner,
+            assets: Some(assets),
+            preview_assets: std::sync::Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn cached_preview_asset(&self, item_id: &str, revision: &str) -> Option<AssetRef> {
+        let mut cached = self
+            .preview_assets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let index = cached
+            .iter()
+            .position(|(id, cached_revision, _)| id == item_id && cached_revision == revision)?;
+        let entry = cached.remove(index)?;
+        let valid = self
+            .assets
+            .as_ref()
+            .is_some_and(|assets| assets.has_preview_pixels(&entry.2));
+        if valid {
+            let asset = entry.2.clone();
+            cached.push_back(entry);
+            Some(asset)
+        } else {
+            None
+        }
+    }
+
+    fn cache_preview_asset(&self, item_id: &str, revision: &str, asset: AssetRef) {
+        let mut cached = self
+            .preview_assets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cached.retain(|(id, _, _)| id != item_id);
+        while cached.len() >= MAX_CACHED_PREVIEW_ASSETS {
+            cached.pop_front();
+        }
+        cached.push_back((item_id.to_owned(), revision.to_owned(), asset));
     }
 }
 impl Provider for ClipboardServiceProvider {
@@ -106,12 +162,13 @@ impl ServiceProvider for ClipboardServiceProvider {
     fn kind(&self) -> &str {
         "clipboard"
     }
-    fn presentation(&self, _: &Item) -> ItemPresentation {
+    fn presentation(&self, item: &Item) -> ItemPresentation {
+        let image = self.inner.image_metadata(item).is_some();
         ItemPresentation {
             kind: "clipboard".into(),
             icon: Some(Icon::Glyph {
-                name: "clipboard".into(),
-                fallback_text: "▤".into(),
+                name: if image { "photo" } else { "clipboard" }.into(),
+                fallback_text: if image { "▧" } else { "▤" }.into(),
             }),
             content: vec![],
             data: None,
@@ -121,32 +178,90 @@ impl ServiceProvider for ClipboardServiceProvider {
         self.inner.supports_preview(item)
     }
     fn details(&self, item: &Item) -> Result<Vec<ContentBlock>> {
-        let Some(Preview::Text { text, .. }) =
-            self.inner.preview(item, &CancellationToken::default())?
-        else {
+        let Some(preview) = self.inner.preview(item, &CancellationToken::default())? else {
             return Ok(vec![]);
         };
-        // Bound encoded size, including worst-case JSON escaping of control
-        // characters. Keep ample room under the 64 KiB details envelope.
-        let mut encoded_bytes = 0;
-        let mut end = 0;
-        for (offset, ch) in text.char_indices() {
-            let cost = match ch {
-                '"' | '\\' => 2,
-                '\u{0000}'..='\u{001f}' => 6,
-                _ => ch.len_utf8(),
-            };
-            if encoded_bytes + cost > 48 * 1024 {
-                break;
+        match preview {
+            Preview::Text { text, .. } => {
+                // Bound encoded size, including worst-case JSON escaping of control
+                // characters. Keep ample room under the 64 KiB details envelope.
+                let mut encoded_bytes = 0;
+                let mut end = 0;
+                for (offset, ch) in text.char_indices() {
+                    let cost = match ch {
+                        '"' | '\\' => 2,
+                        '\u{0000}'..='\u{001f}' => 6,
+                        _ => ch.len_utf8(),
+                    };
+                    if encoded_bytes + cost > 48 * 1024 {
+                        break;
+                    }
+                    encoded_bytes += cost;
+                    end = offset + ch.len_utf8();
+                }
+                Ok(vec![ContentBlock::Text {
+                    text: text[..end].into(),
+                    truncated: end < text.len(),
+                    fallback_text: "Clipboard text preview".into(),
+                }])
             }
-            encoded_bytes += cost;
-            end = offset + ch.len_utf8();
+            Preview::Pixels {
+                bgra,
+                width,
+                height,
+            } => {
+                let alt = self
+                    .inner
+                    .image_metadata(item)
+                    .map(|(format, source_width, source_height)| {
+                        let label = match format {
+                            ClipboardImageFormat::Png => "PNG",
+                            ClipboardImageFormat::Tiff => "TIFF",
+                        };
+                        // Orientation metadata may swap the decoded axes. Report
+                        // the source dimensions as they are displayed.
+                        let swapped = source_width != source_height
+                            && (width > height) != (source_width > source_height);
+                        let (display_width, display_height) = if swapped {
+                            (source_height, source_width)
+                        } else {
+                            (source_width, source_height)
+                        };
+                        format!("{label} image · {display_width} × {display_height}")
+                    })
+                    .unwrap_or_else(|| item.title.clone());
+                let revision = self.inner.revision();
+                let revision_text = revision.to_string();
+                if let Some(asset) = self.cached_preview_asset(&item.id.0, &revision_text) {
+                    return Ok(vec![ContentBlock::Image {
+                        asset,
+                        alt,
+                        fallback_text: "Clipboard image preview".into(),
+                    }]);
+                }
+                let Some(assets) = &self.assets else {
+                    return Ok(vec![ContentBlock::Text {
+                        text: "Image preview is unavailable in this service.".into(),
+                        truncated: false,
+                        fallback_text: "Image preview is unavailable in this service.".into(),
+                    }]);
+                };
+                let Ok(asset) = assets.store_preview_pixels(bgra, width, height, revision) else {
+                    return Ok(vec![ContentBlock::Text {
+                        text: "Image preview is too large for the service panel.".into(),
+                        truncated: false,
+                        fallback_text: "Image preview is too large for the service panel.".into(),
+                    }]);
+                };
+                self.cache_preview_asset(&item.id.0, &revision_text, asset.clone());
+                Ok(vec![ContentBlock::Image {
+                    asset,
+                    alt,
+                    fallback_text: "Clipboard image preview".into(),
+                }])
+            }
+            _ => Ok(vec![]),
         }
-        Ok(vec![ContentBlock::Text {
-            text: text[..end].into(),
-            truncated: end < text.len(),
-            fallback_text: "Clipboard text preview".into(),
-        }])
     }
 }
 

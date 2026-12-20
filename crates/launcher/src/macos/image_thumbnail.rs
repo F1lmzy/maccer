@@ -15,7 +15,10 @@ use core_foundation::{
 use std::{
     path::Path,
     ptr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -59,6 +62,7 @@ impl Drop for DecodePermit<'_> {
 #[link(name = "ImageIO", kind = "framework")]
 unsafe extern "C" {
     static kCGImageSourceShouldCache: CFStringRef;
+    static kCGImageSourceTypeIdentifierHint: CFStringRef;
     static kCGImageSourceCreateThumbnailFromImageAlways: CFStringRef;
     static kCGImageSourceCreateThumbnailWithTransform: CFStringRef;
     static kCGImageSourceThumbnailMaxPixelSize: CFStringRef;
@@ -90,6 +94,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGImageGetWidth(image: CFTypeRef) -> usize;
     fn CGImageGetHeight(image: CFTypeRef) -> usize;
+    fn CGImageGetAlphaInfo(image: CFTypeRef) -> u32;
     fn CGColorSpaceCreateDeviceRGB() -> CFTypeRef;
     fn CGBitmapContextCreate(
         data: *mut u8,
@@ -388,7 +393,15 @@ pub(crate) fn thumbnail_pixels_sized(
     max_edge: u32,
     token: &CancellationToken,
 ) -> Result<(Vec<u8>, u32, u32)> {
-    let max_edge = max_edge.min(PREVIEW_MAX_PIXEL_SIZE as u32) as i64;
+    thumbnail_pixels_from_source_path(path, max_edge, token)
+}
+
+fn thumbnail_pixels_from_source_path(
+    path: &Path,
+    max_edge: u32,
+    token: &CancellationToken,
+) -> Result<(Vec<u8>, u32, u32)> {
+    let max_edge = max_edge.min(PREVIEW_MAX_PIXEL_SIZE as u32);
     let slot = StageTimer::start(PIPELINE_RAW_PIXELS, "decode_slot_wait");
     let _permit = DECODERS.acquire(token)?;
     slot.finish();
@@ -413,7 +426,79 @@ pub(crate) fn thumbnail_pixels_sized(
         );
         let source = CFType::wrap_under_create_rule(source_ref);
         source_open.finish();
+        thumbnail_pixels_from_source(&source, max_edge, token)
+    }
+}
 
+/// Decodes one in-memory encoded image sharing `bytes` without copying it into
+/// a fresh CoreFoundation buffer. Used by clipboard previews, whose validated
+/// originals already live in a bounded `Arc<[u8]>`.
+pub(crate) fn thumbnail_pixels_from_arc(
+    bytes: Arc<[u8]>,
+    type_hint: Option<&str>,
+    max_edge: u32,
+    token: &CancellationToken,
+) -> Result<(Vec<u8>, u32, u32)> {
+    // `CFData::from_arc` requires a sized owner; this tiny wrapper retains the
+    // existing byte buffer without duplicating the encoded image.
+    struct SharedBytes(Arc<[u8]>);
+    impl AsRef<[u8]> for SharedBytes {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+    let data = CFData::from_arc(Arc::new(SharedBytes(bytes)));
+    thumbnail_pixels_from_data(data, type_hint, max_edge, token)
+}
+
+pub(crate) fn thumbnail_pixels_from_data(
+    data: CFData,
+    type_hint: Option<&str>,
+    max_edge: u32,
+    token: &CancellationToken,
+) -> Result<(Vec<u8>, u32, u32)> {
+    let max_edge = max_edge.min(PREVIEW_MAX_PIXEL_SIZE as u32);
+    let slot = StageTimer::start(PIPELINE_RAW_PIXELS, "decode_slot_wait");
+    let _permit = DECODERS.acquire(token)?;
+    slot.finish();
+    let mut source_open = StageTimer::start(PIPELINE_RAW_PIXELS, "source_open");
+    let hint = type_hint.map(CFString::new);
+    // SAFETY: CFData owns or retains the validated bytes for this call; the
+    // created source and the temporary pixel buffer stay alive for their uses.
+    unsafe {
+        let key = |value| CFString::wrap_under_get_rule(value);
+        let cache = CFBoolean::false_value();
+        let mut pairs = vec![(key(kCGImageSourceShouldCache), cache.as_CFType())];
+        if let Some(hint) = &hint {
+            pairs.push((key(kCGImageSourceTypeIdentifierHint), hint.as_CFType()));
+        }
+        let source_options = CFDictionary::from_CFType_pairs(&pairs);
+        let source_ref =
+            CGImageSourceCreateWithData(data.as_CFTypeRef(), source_options.as_CFTypeRef());
+        stage_ensure!(
+            &mut source_open,
+            !source_ref.is_null(),
+            "unsupported image preview"
+        );
+        let source = CFType::wrap_under_create_rule(source_ref);
+        source_open.finish();
+        thumbnail_pixels_from_source(&source, max_edge, token)
+    }
+}
+
+/// Returns a target-sized, top-to-bottom BGRA buffer with straight alpha for
+/// one opened ImageIO source. ImageIO applies the orientation transform before
+/// CoreGraphics draws it.
+unsafe fn thumbnail_pixels_from_source(
+    source: &CFType,
+    max_edge: u32,
+    token: &CancellationToken,
+) -> Result<(Vec<u8>, u32, u32)> {
+    let max_edge = max_edge.min(PREVIEW_MAX_PIXEL_SIZE as u32);
+    // SAFETY: the caller owns a live CFImageSource; all objects below follow CF
+    // create/get ownership and are used only on this worker thread.
+    unsafe {
+        let key = |value| CFString::wrap_under_get_rule(value);
         let mut metadata = StageTimer::start(PIPELINE_RAW_PIXELS, "metadata");
         let properties_ref =
             CGImageSourceCopyPropertiesAtIndex(source.as_CFTypeRef(), 0, ptr::null());
@@ -456,7 +541,7 @@ pub(crate) fn thumbnail_pixels_sized(
             ),
             (
                 key(kCGImageSourceThumbnailMaxPixelSize),
-                CFNumber::from(max_edge).as_CFType(),
+                CFNumber::from(max_edge as i32).as_CFType(),
             ),
         ]);
         let image_ref =
@@ -522,17 +607,29 @@ pub(crate) fn thumbnail_pixels_sized(
         stage_ensure!(&mut draw, !token.is_cancelled(), "preview cancelled");
         draw.finish();
 
-        let _alpha = StageTimer::start(PIPELINE_RAW_PIXELS, "alpha_unpremultiply");
-        for pixel in bgra.chunks_exact_mut(4) {
-            let alpha = u16::from(pixel[3]);
-            if alpha == 0 {
-                pixel[..3].fill(0);
-            } else if alpha < 255 {
-                for channel in &mut pixel[..3] {
-                    *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+        let alpha = StageTimer::start(PIPELINE_RAW_PIXELS, "alpha_unpremultiply");
+        // CGBitmapContext always paints an alpha channel even for opaque RGB
+        // sources; skip the per-pixel unpremultiply when the CGImage has none.
+        const ALPHA_NONE: u32 = 0;
+        const ALPHA_NONE_SKIP_LAST: u32 = 5;
+        const ALPHA_NONE_SKIP_FIRST: u32 = 6;
+        let has_alpha = !matches!(
+            CGImageGetAlphaInfo(image.as_CFTypeRef()),
+            ALPHA_NONE | ALPHA_NONE_SKIP_LAST | ALPHA_NONE_SKIP_FIRST
+        );
+        if has_alpha {
+            for pixel in bgra.chunks_exact_mut(4) {
+                let alpha = u16::from(pixel[3]);
+                if alpha == 0 {
+                    pixel[..3].fill(0);
+                } else if alpha < 255 {
+                    for channel in &mut pixel[..3] {
+                        *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                    }
                 }
             }
         }
+        alpha.finish();
         Ok((bgra, width as u32, height as u32))
     }
 }
@@ -793,5 +890,82 @@ mod tests {
             line.contains("stage=\"source_open\"") || line.contains("stage=\"metadata\""),
             "{line}"
         );
+    }
+
+    #[test]
+    fn in_memory_png_and_tiff_apply_orientation_and_straight_alpha() {
+        let token = CancellationToken::default();
+        let tiff = CFData::from_buffer(include_bytes!("../../tests/fixtures/rotated.tiff"));
+        let (bgra, width, height) =
+            thumbnail_pixels_from_data(tiff, Some("public.tiff"), 384, &token).unwrap();
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(bgra, [255, 0, 0, 255, 0, 0, 255, 255]);
+
+        let png = CFData::from_buffer(include_bytes!("../../tests/fixtures/orientation-alpha.png"));
+        let (bgra, width, height) =
+            thumbnail_pixels_from_data(png, Some("public.png"), 384, &token).unwrap();
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(
+            bgra,
+            [0, 0, 255, 255, 0, 255, 0, 128, 255, 0, 0, 255, 0, 0, 0, 0,]
+        );
+    }
+
+    #[test]
+    fn in_memory_decode_respects_edge_budget_cancellation_and_timings() {
+        use image::{ImageEncoder, codecs::png::PngEncoder};
+        let mut png = Vec::new();
+        let pixels = [255u8, 0, 0, 255].repeat(64 * 32);
+        PngEncoder::new(&mut png)
+            .write_image(&pixels, 64, 32, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let events = capture_stage_events(|| {
+            let data = CFData::from_buffer(&png);
+            let (bgra, width, height) = thumbnail_pixels_from_data(
+                data,
+                Some("public.png"),
+                16,
+                &CancellationToken::default(),
+            )
+            .unwrap();
+            assert_eq!((width, height), (16, 8));
+            assert_eq!(bgra.len(), 16 * 8 * 4);
+            assert_eq!(&bgra[..4], [0, 0, 255, 255]);
+        });
+        assert_stage_events(
+            &events,
+            "raw_pixels",
+            &[
+                "decode_slot_wait",
+                "source_open",
+                "metadata",
+                "imageio_decode_resize",
+                "bgra_draw",
+                "alpha_unpremultiply",
+            ],
+        );
+
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        let error = thumbnail_pixels_from_data(
+            CFData::from_buffer(&png),
+            Some("public.png"),
+            16,
+            &cancelled,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        // A failed or cancelled request cannot leak a decode permit.
+        for _ in 0..6 {
+            assert!(
+                thumbnail_pixels_from_data(
+                    CFData::from_buffer(&png),
+                    Some("public.png"),
+                    16,
+                    &CancellationToken::default(),
+                )
+                .is_ok()
+            );
+        }
     }
 }

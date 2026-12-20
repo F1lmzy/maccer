@@ -153,6 +153,15 @@ impl AssetStore {
         })
     }
 
+    /// Whether a generated preview reference is still served by this store.
+    pub fn has_preview_pixels(&self, asset: &AssetRef) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generated
+            .contains_key(&(asset.id.clone(), asset.revision.clone()))
+    }
+
     /// Registers a lazily decoded wallpaper thumbnail for `path`.
     pub fn reference_preview(&self, path: &Path, revision: u64) -> AssetRef {
         self.register(path, revision, AssetKind::Preview)
