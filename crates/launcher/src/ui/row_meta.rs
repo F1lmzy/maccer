@@ -209,6 +209,7 @@ pub(crate) fn home_symbol(provider: &str) -> &'static str {
         "web" => "globe",
         "themes" => "paintpalette",
         "wallpapers" => "photo",
+        "taildrop" => "arrow.up.arrow.down",
         _ => "command",
     }
 }
@@ -238,6 +239,8 @@ pub(crate) fn item_symbol(item: &Item) -> Option<String> {
             "=" => Some("plus.forwardslash.minus"),
             "↗" => Some("arrow.up.right"),
             "↻" => Some("arrow.clockwise"),
+            "⇅" => Some("arrow.up.arrow.down"),
+            "⇣" => Some("arrow.down.circle"),
             "›" if item.provider.0 == "shell" => Some("terminal"),
             _ => None,
         };
@@ -251,6 +254,7 @@ pub(crate) fn item_symbol(item: &Item) -> Option<String> {
         "wallpapers" => Some("photo"),
         "shell" => Some("terminal"),
         "web" => Some("globe"),
+        "taildrop" => Some("arrow.up.arrow.down"),
         "files" => Some(if item.title.ends_with('/') {
             "folder"
         } else {

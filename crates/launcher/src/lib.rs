@@ -16,4 +16,5 @@ pub mod protocol;
 pub mod providers;
 pub mod rex;
 pub mod service;
+pub mod taildrop;
 pub mod ui;

@@ -98,6 +98,23 @@ pub fn snapshot_if_changed(_previous: Option<i64>) -> Result<Option<ClipboardSna
     Ok(None)
 }
 
+/// Read plain text from the general pasteboard on an explicit user action.
+/// Returns `None` when the pasteboard carries an image, a file URL, or a
+/// sensitive/transient marker, matching the history capture rules.
+#[cfg(target_os = "macos")]
+pub fn read_text() -> Result<Option<String>> {
+    Ok(objc2::rc::autoreleasepool(|_| {
+        match native::read_content(&native::general_pasteboard()) {
+            Some(ClipboardContent::Text(text)) => Some(text.to_string()),
+            _ => None,
+        }
+    }))
+}
+#[cfg(not(target_os = "macos"))]
+pub fn read_text() -> Result<Option<String>> {
+    Ok(None)
+}
+
 /// Process identifier of the frontmost application, for saving the target
 /// before the launcher takes focus.
 #[cfg(target_os = "macos")]
@@ -262,7 +279,7 @@ mod native {
         })
     }
 
-    fn read_content(pasteboard: &NSPasteboard) -> Option<ClipboardContent> {
+    pub(super) fn read_content(pasteboard: &NSPasteboard) -> Option<ClipboardContent> {
         // Board-level types cover all items, including legacy markers. Do not
         // request any payload until the entire board passes these filters.
         let types = pasteboard.types()?;

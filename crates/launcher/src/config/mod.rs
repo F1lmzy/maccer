@@ -38,6 +38,7 @@ pub struct Config {
 pub struct ExtensionsConfig {
     pub rex: RexExtensionConfig,
     pub raymarch: SelfModifyConfig,
+    pub taildrop: TaildropExtensionConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -101,6 +102,65 @@ impl RexExtensionConfig {
         } else {
             0.4
         }
+    }
+}
+
+/// `[extensions.taildrop]` Tailscale file sharing settings. Opt-in; defaults
+/// keep the daemon untouched until explicitly enabled.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct TaildropExtensionConfig {
+    pub enabled: bool,
+    pub socket: String,
+    pub refresh: f64,
+    /// true: devices and incoming files appear in the root search; false: the
+    /// `taildrop:files` command opens the extension panel.
+    pub in_root: bool,
+    /// Where incoming files are saved by the Save action.
+    pub receive_dir: String,
+}
+
+impl Default for TaildropExtensionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            socket: String::new(),
+            refresh: 2.0,
+            in_root: true,
+            receive_dir: "~/Downloads".into(),
+        }
+    }
+}
+
+impl TaildropExtensionConfig {
+    /// Seconds between local API snapshot refreshes while the extension is
+    /// searched. Kept bounded below at 0.5 s like the Rex extension.
+    pub fn clamped_refresh(&self) -> f64 {
+        if self.refresh.is_finite() {
+            self.refresh.max(0.5)
+        } else {
+            2.0
+        }
+    }
+
+    pub fn socket_path(&self, home: &Path) -> Result<PathBuf> {
+        let configured = self.socket.trim();
+        if !configured.is_empty() {
+            return crate::taildrop::model::expand_path(
+                configured,
+                home,
+                "extensions.taildrop.socket",
+            );
+        }
+        Ok(PathBuf::from("/var/run/tailscaled.socket"))
+    }
+
+    pub fn receive_dir_path(&self, home: &Path) -> Result<PathBuf> {
+        crate::taildrop::model::expand_path(
+            &self.receive_dir,
+            home,
+            "extensions.taildrop.receive_dir",
+        )
     }
 }
 
@@ -208,6 +268,10 @@ impl Default for CommandsConfig {
     fn default() -> Self {
         let mut symbols = BTreeMap::new();
         symbols.insert("rex:agents".into(), "sparkles".into());
+        symbols.insert(
+            crate::taildrop::model::COMMAND_ID.into(),
+            crate::taildrop::model::COMMAND_SYMBOL.into(),
+        );
         Self { symbols }
     }
 }
@@ -679,6 +743,9 @@ impl Config {
         if !(3_600..=604_800).contains(&self.currency.max_age_seconds) {
             bail!("currency.max_age_seconds must be between 3600 (1 hour) and 604800 (7 days)");
         }
+        let home = dirs::home_dir().context("finding home directory for extension settings")?;
+        self.extensions.taildrop.socket_path(&home)?;
+        self.extensions.taildrop.receive_dir_path(&home)?;
         let providers = [
             ("apps", &self.providers.apps),
             ("calculator", &self.providers.calculator),
@@ -939,6 +1006,56 @@ mod tests {
     }
 
     #[test]
+    fn taildrop_extension_defaults_merge_partial_tables_and_validate_paths() {
+        let defaults = Config::default();
+        assert!(!defaults.extensions.taildrop.enabled);
+        assert_eq!(defaults.extensions.taildrop.socket, "");
+        assert_eq!(defaults.extensions.taildrop.refresh, 2.0);
+        assert_eq!(defaults.extensions.taildrop.clamped_refresh(), 2.0);
+        assert!(defaults.extensions.taildrop.in_root);
+        assert_eq!(defaults.extensions.taildrop.receive_dir, "~/Downloads");
+        let home = Path::new("/Users/example");
+        assert_eq!(
+            defaults.extensions.taildrop.socket_path(home).unwrap(),
+            PathBuf::from("/var/run/tailscaled.socket")
+        );
+        assert_eq!(
+            defaults.extensions.taildrop.receive_dir_path(home).unwrap(),
+            home.join("Downloads")
+        );
+
+        let partial: Config = toml::from_str(
+            "[extensions.taildrop]\nenabled = true\nrefresh = 0.01\nin_root = false\nreceive_dir = '~/Inbox/Taildrop'\n",
+        )
+        .unwrap();
+        assert!(partial.extensions.taildrop.enabled);
+        assert_eq!(partial.extensions.taildrop.clamped_refresh(), 0.5);
+        assert!(!partial.extensions.taildrop.in_root);
+        assert_eq!(
+            partial.extensions.taildrop.receive_dir_path(home).unwrap(),
+            home.join("Inbox/Taildrop")
+        );
+        partial.validate().unwrap();
+
+        let socket: Config =
+            toml::from_str("[extensions.taildrop]\nsocket = '/tmp/tailscaled.sock'\n").unwrap();
+        assert_eq!(
+            socket.extensions.taildrop.socket_path(home).unwrap(),
+            PathBuf::from("/tmp/tailscaled.sock")
+        );
+        assert!(toml::from_str::<Config>("[extensions.taildrop]\nenabled = 'yes'\n").is_err());
+        for bad in [
+            "[extensions.taildrop]\nsocket = 'relative.sock'\n",
+            "[extensions.taildrop]\nsocket = '/tmp/../secret'\n",
+            "[extensions.taildrop]\nreceive_dir = ''\n",
+            "[extensions.taildrop]\nreceive_dir = 'relative'\n",
+        ] {
+            let invalid: Config = toml::from_str(bad).unwrap();
+            assert!(invalid.validate().is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
     fn rex_extension_defaults_merge_partial_tables_and_clamp_intervals() {
         let defaults = Config::default();
         assert!(!defaults.extensions.rex.enabled);
@@ -1008,6 +1125,14 @@ mod tests {
                 .get("rex:agents")
                 .map(String::as_str),
             Some("sparkles")
+        );
+        assert_eq!(
+            defaults
+                .commands
+                .symbols
+                .get("taildrop:files")
+                .map(String::as_str),
+            Some("arrow.up.arrow.down")
         );
 
         let parsed: Config = toml::from_str(
