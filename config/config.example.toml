@@ -29,6 +29,19 @@ in_root = true
 # Read terminal output as vt (colors/styles) instead of plain text.
 colors = true
 
+# Optional Tailscale Taildrop extension. Disabled by default.
+[extensions.taildrop]
+enabled = false
+# Tailscale local API Unix socket. Empty uses /var/run/tailscaled.socket.
+socket = ""
+# Seconds between status/inbox snapshots while searched; minimum 0.5.
+refresh = 2.0
+# true: Taildrop devices and incoming files appear in root search. false: the
+# `taildrop:files` command opens the searchable panel instead.
+in_root = true
+# Incoming files are saved here with a non-clobbering name on conflict.
+receive_dir = "~/Downloads"
+
 # Self-modify launch settings (used by the self-modify start path, independent
 # of whether agent rows are enabled).
 [extensions.raymarch]
@@ -65,6 +78,7 @@ terminal_fit = false
 
 [commands.symbols]
 "rex:agents" = "sparkles"
+"taildrop:files" = "arrow.up.arrow.down"
 
 [providers.apps]
 enabled = true

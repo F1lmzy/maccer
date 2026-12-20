@@ -96,6 +96,14 @@ service exposes the same rows and Show/Close actions, plus `rexAgent` domain
 data and bounded terminal details so the GPUI frontend still opens the live
 message prompt and preview.
 
+### Taildrop extension
+
+The optional Taildrop extension sends files and clipboard text to online Tailscale devices and manages incoming Taildrop files. Enable it with `[extensions.taildrop] enabled = true`. An empty `extensions.taildrop.socket` uses `/var/run/tailscaled.socket`; `receive_dir` defaults to `~/Downloads`; `refresh` is clamped to at least 0.5 s. By default (`in_root = true`) matching devices and incoming files appear in the root search; set `[extensions.taildrop] in_root = false` to replace them with a `taildrop:files` command that opens the searchable panel. Override the optional command glyph with `[commands.symbols] "taildrop:files" = "arrow.up.arrow.down"`.
+
+Device rows offer **Send Clipboard Text** and **Send File…**. Clipboard sends upload in memory as `clipboard-<timestamp>.txt`; the shared service's action dialog collects a path for **Send File…** and reports transfer size and rate when done. Incoming file rows offer **Save to Downloads** (atomic temporary file, non-clobbering destination) and **Delete from Inbox**, which asks for explicit confirmation first. The extension never records query or activation history in SQLite (`records_usage = false`).
+
+Targets and the inbox are cached from Tailscale's local API; sending uses the target's PeerAPI TCP endpoint directly with a zero-copy `sendfile` body on macOS (and a fallback to the local API `file-put` endpoint), so no `tailscale` CLI subprocess is spawned. The shared service, embedded GPUI provider and C ABI agent all register the same provider when enabled. See [Taildrop extension design, transport and measurements](docs/taildrop.md); run the live comparison with `cargo run -p launcher --example taildrop_bench -- --peer <name>` and the loopback ceiling test with `cargo test -p launcher --test taildrop_performance -- --nocapture`.
+
 ### Application search and icons
 
 Application metadata and fuzzy-match strings are indexed once at startup. Each query matches in memory and clones only the ranked results; it does no filesystem access or native icon extraction.
