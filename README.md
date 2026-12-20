@@ -141,9 +141,9 @@ The default keeps 50 results with eleven visible rows. Scroll with the trackpad/
 
 ### Clipboard history
 
-Type `:` to browse recent text and image copies, or `: words` to search text. To recover a screenshot or an image copied in Preview, select its **PNG Image** or **TIFF Image** row and press Return (or choose **Copy** in the Cmd-K action menu). The launcher closes and restores the original image type and bytes. Use Cmd-V in the target app. Images have no preview or direct Paste action.
+Type `:` to browse recent text and image copies, or `: words` to search text. To recover a screenshot or an image copied in Preview, select its **PNG Image** or **TIFF Image** row and press Return (or choose **Copy** in the Cmd-K action menu). The launcher closes and restores the original image type and bytes. Use Cmd-V in the target app. Selecting an image also renders a bounded, straight-alpha thumbnail in the preview pane; it is decoded off the UI thread, cached per entry, and prewarmed after capture so opening `:` is a cache hit. Images have no direct Paste action. See [clipboard image preview performance](docs/clipboard-image-preview.md).
 
-Cmd-K also offers Pin/Unpin, Delete, and Clear History for both kinds of entry. Cmd-Shift-P previews text. Embedded mode also offers direct Paste for text (Tab); it requires **System Settings > Privacy & Security > Accessibility** and only sends Cmd-V if the previous app can be confirmed. Copy does not need Accessibility permission. Shared GPUI and Pill offer Copy but not direct Paste.
+Cmd-K also offers Pin/Unpin, Delete, and Clear History for both kinds of entry. Cmd-Shift-P toggles the preview pane for text and images. Embedded mode also offers direct Paste for text (Tab); it requires **System Settings > Privacy & Security > Accessibility** and only sends Cmd-V if the previous app can be confirmed. Copy does not need Accessibility permission. Shared GPUI and Pill offer Copy but not direct Paste.
 
 History stays in RAM, including pins. It disappears when its owner exits (the backend in shared-service mode, not either frontend). Capture polls every 300 ms and ignores whatever was already on the clipboard at startup; rapid copies between polls may be missed. New captures appear on the next query or when you reopen history. Exact duplicates move to the front and keep their pin. Pins prevent automatic eviction, but Delete and Clear History still remove them.
 
@@ -180,7 +180,7 @@ Included:
 - Fuzzy application/file search, calculations and conversions, and configurable web search providers.
 - fsearch-indexed file/folder discovery in embedded GPUI and the shared service, live updates, text/image/PDF previews, native file/path copying and external dragging (embedded GPUI).
 - Explicit shell execution, named custom commands, bounded output and cancellation.
-- In-memory text and PNG/TIFF clipboard history with Copy, pins, deletion, and clearing; search and previews for text.
+- In-memory text and PNG/TIFF clipboard history with Copy, pins, deletion, and clearing; text search and bounded text/image previews.
 - Generic action menu and provider picker.
 - SQLite usage history with counts and bounded recency ranking.
 - Full text input: cursor movement, selection, clipboard cut/copy/paste, Unicode/grapheme handling, and IME composition, adapted from GPUI's `EntityInputHandler` example.
