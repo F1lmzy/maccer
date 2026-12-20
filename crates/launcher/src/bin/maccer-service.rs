@@ -160,8 +160,9 @@ fn live_apps(
     use launcher_agent::service::{
         ApplicationServiceProvider, AssetStore, CalculatorServiceProvider, ClipboardMonitor,
         ClipboardServiceProvider, FilesServiceProvider, NativeIconResolver, RexServiceProvider,
-        ServiceProvider, ThemeApply, ThemeCatalog, ThemeInstall, ThemeServiceProvider, ThemerState,
-        WallpaperApply, WallpaperLocation, WallpaperServiceProvider, WebServiceProvider,
+        ServiceProvider, TaildropServiceProvider, ThemeApply, ThemeCatalog, ThemeInstall,
+        ThemeServiceProvider, ThemerState, WallpaperApply, WallpaperLocation,
+        WallpaperServiceProvider, WebServiceProvider,
     };
     let explicit = config.is_some();
     let config_file = match config {
@@ -317,6 +318,16 @@ fn live_apps(
         let provider_config = provider.handle().settings().provider_config();
         (provider, provider_config)
     });
+    let taildrop = if config.extensions.taildrop.enabled {
+        let provider = launcher_agent::taildrop::TaildropProvider::new(&config, dirs::home_dir())?;
+        let provider_config = provider.provider_config();
+        Some((
+            Arc::new(TaildropServiceProvider::new(provider)) as Arc<dyn ServiceProvider>,
+            provider_config,
+        ))
+    } else {
+        None
+    };
     let mut registrations: Vec<(
         Arc<dyn ServiceProvider>,
         launcher_agent::core::ProviderConfig,
@@ -336,6 +347,9 @@ fn live_apps(
     }
     if let Some((rex, provider_config)) = rex {
         registrations.push((Arc::new(RexServiceProvider::new(rex)), provider_config));
+    }
+    if let Some((taildrop, provider_config)) = taildrop {
+        registrations.push((taildrop, provider_config));
     }
     if let Some(wallpapers) = wallpapers {
         registrations.push((Arc::new(wallpapers), config.providers.wallpapers));

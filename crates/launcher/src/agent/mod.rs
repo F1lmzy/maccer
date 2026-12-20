@@ -570,6 +570,11 @@ fn make_registry(fixture: bool) -> Result<EmbeddedRegistry> {
         let provider_config = provider.handle().settings().provider_config();
         registry.register(Arc::new(provider), provider_config)?;
     }
+    if !fixture && config.extensions.taildrop.enabled {
+        let provider = crate::taildrop::TaildropProvider::new(&config, dirs::home_dir())?;
+        let provider_config = provider.provider_config();
+        registry.register(Arc::new(provider), provider_config)?;
+    }
     let clipboard = if !fixture && config.providers.clipboard.enabled {
         let provider = Arc::new(crate::providers::clipboard::ClipboardProvider::new(
             platform.clone(),

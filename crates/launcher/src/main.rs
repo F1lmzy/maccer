@@ -215,6 +215,11 @@ fn run(args: Args) -> Result<()> {
     } else {
         None
     };
+    if config.extensions.taildrop.enabled {
+        let provider = launcher_agent::taildrop::TaildropProvider::new(&config, dirs::home_dir())?;
+        let provider_config = provider.provider_config();
+        registry.register(Arc::new(provider), provider_config)?;
+    }
     let clipboard = if config.providers.clipboard.enabled {
         let provider = Arc::new(
             launcher_agent::providers::clipboard::ClipboardProvider::new(
